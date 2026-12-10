@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Tanda NobuXPDF">
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="#96F0B4"/>
+  <path d="M46 2h2a14 14 0 0 1 14 14v2L46 2z" fill="#ffffff" opacity="0.85"/>
+  <path d="M18 47V17h7.2L39 34.4V17h7v30h-7.2L25 29.6V47h-7z" fill="#0c3d22"/>
+</svg>

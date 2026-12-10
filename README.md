@@ -1,0 +1,95 @@
+# NobuXPDF
+
+Alat PDF yang berjalan sepenuhnya di browser, diterbitkan lewat GitHub Pages di
+https://azrial3.github.io/nobuxpdf
+
+Berkas yang Anda pilih diproses di browser Anda sendiri dan tidak diunggah ke
+server mana pun. Situs ini hanya berisi berkas statis (HTML, CSS, JavaScript)
+tanpa backend dan tanpa langkah build.
+
+## Fitur
+
+1. **Gabung PDF**, urutan berkas bisa diatur naik turun.
+2. **Pisah PDF**, rentang halaman seperti 1-3,5 atau semua halaman menjadi zip.
+3. **Putar PDF** 90, 180, atau 270 derajat, semua atau halaman terpilih.
+4. **Gambar ke PDF** dua mode: Langsung mempertahankan kualitas asli, dan
+   Seperti hasil scan yang berusaha mendeteksi tepi dokumen, meluruskan
+   perspektif, menaikkan kontras, pilihan warna atau hitam putih, tersusun di
+   A4 dengan margin. Bila tepi dokumen tidak terdeteksi dengan yakin, gambar
+   tidak diluruskan dan pengguna diberi tahu apa adanya.
+5. **PDF ke PNG**, semua atau rentang halaman, 100 sampai 300 DPI, hasil zip
+   PNG per halaman berurutan.
+6. **Word ke PDF** dari dokumen .docx, dikonversi di browser.
+7. **Info PDF**, jumlah halaman, ukuran, metadata, ukuran halaman pertama.
+8. **Kompres PDF** dasar dengan laporan ukuran jujur, unduhan selalu yang
+   terkecil.
+9. **Watermark teks** diagonal transparan di semua halaman.
+
+Semua alat mendukung seret dan letakkan berkas, dan tampilan responsif untuk
+ponsel.
+
+## Privasi
+
+Pemrosesan berkas terjadi lokal di browser. Tidak ada berkas yang dikirim ke
+server NobuXPDF karena memang tidak ada servernya. Satu satunya lalu lintas
+jaringan adalah memuat halaman ini dan pustaka JavaScript dari CDN jsDelivr
+saat halaman dibuka.
+
+## Batasan versi Pages
+
+Versi ini tidak setara dengan versi backend lokal NobuXPDF. Perbedaan jujurnya:
+
+- **Word ke PDF** memakai Mammoth dan html2canvas di browser. Tata letak
+  disederhanakan: font, spasi, dan pemotongan halaman bisa berbeda dari
+  aslinya, dan teks pada PDF hasil tidak dapat dipilih karena dirender sebagai
+  gambar. Format .doc lama tidak didukung, gunakan .docx. Versi backend memakai
+  LibreOffice dan hasilnya jauh lebih setia.
+- **Mode scan** mendeteksi dokumen yang lebih terang dari latarnya. Dokumen di
+  atas latar terang atau foto yang sangat miring bisa gagal terdeteksi; dalam
+  hal itu hanya kontras yang ditingkatkan dan pengguna diberi tahu.
+- **Kompres** hanya menulis ulang struktur PDF, tidak mengecilkan gambar
+  tertanam, jadi sebagian berkas tidak menjadi lebih kecil.
+- **PDF berkatasandi** ditolak pada versi ini.
+- Berkas yang sangat besar dibatasi memori browser dan bisa gagal diproses.
+- Pustaka dimuat dari CDN. Bila CDN tidak terjangkau, halaman menampilkan
+  peringatan dan alat yang bergantung padanya tidak berjalan.
+
+## Menjalankan lokal
+
+Tidak perlu build. Jalankan server statis apa pun dari folder ini, contoh:
+
+```bash
+python3 -m http.server 8791
+```
+
+Lalu buka http://127.0.0.1:8791/ di browser.
+
+## Deploy ke GitHub Pages
+
+Repo ini disiapkan untuk GitHub Pages dengan GitHub Actions:
+
+- Workflow `.github/workflows/pages.yml` berjalan setiap push ke branch `main`
+  dan bisa dijalankan manual lewat workflow_dispatch.
+- Workflow memakai `actions/configure-pages`, `actions/upload-pages-artifact`,
+  dan `actions/deploy-pages` dengan izin `pages: write` dan `id-token: write`.
+- Berkas `.nojekyll` memastikan berkas disajikan apa adanya tanpa pemrosesan
+  Jekyll.
+
+Langkah sekali saja di GitHub: buat repo publik `azrial3/nobuxpdf`, push branch
+`main`, lalu di Settings, Pages, pilih sumber **GitHub Actions**. Sesudah
+workflow pertama hijau, situs tersedia di https://azrial3.github.io/nobuxpdf
+
+## Pustaka pihak ketiga
+
+Dimuat dari CDN jsDelivr dengan versi terkunci:
+
+| Pustaka | Versi | Lisensi | Kegunaan |
+| --- | --- | --- | --- |
+| pdf-lib | 1.17.1 | MIT | Membuat dan mengubah PDF |
+| JSZip | 3.10.1 | MIT atau GPLv3 | Membuat berkas zip hasil |
+| PDF.js (pdfjs-dist) | 3.11.174 | Apache 2.0 | Merender PDF menjadi PNG |
+| Mammoth | 1.8.0 | BSD 2-Clause | Membaca dokumen .docx menjadi HTML |
+| html2canvas | 1.4.1 | MIT | Merender HTML dokumen Word menjadi gambar halaman |
+
+Tanda monogram N NobuXPDF pada `assets/logo-nobuxpdf.svg` adalah buatan
+sendiri untuk proyek ini.
