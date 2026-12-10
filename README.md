@@ -15,13 +15,16 @@ tanpa backend dan tanpa langkah build.
 4. **Gambar ke PDF** dua mode, keduanya tanpa margin: Langsung mempertahankan
    kualitas asli dan halaman mengikuti rasio gambar. Seperti hasil scan
    mendeteksi tepi dokumen dari komponen terang terbesarnya, meluruskan
-   perspektif, memutihkan latar kertas, menajamkan dan menggelapkan tulisan
-   supaya terbaca seperti scan komputer, pilihan warna atau hitam putih,
+   perspektif, lalu peningkatan dokumen agresif: latar kertas diputihkan,
+   tulisan pensil atau tinta yang pudar digelapkan, ditajamkan, dan
+   disambung goresannya, garis buku ditekan memudar, supaya terbaca jelas
+   seperti scan komputer, pilihan warna atau hitam putih,
    memenuhi halaman A4 dari tepi ke tepi. Bila tepi dokumen tidak terdeteksi
    dengan yakin, gambar utuh dipenuhi ke halaman tanpa diluruskan dan
    pengguna diberi tahu apa adanya.
-5. **PDF ke PNG**, semua atau rentang halaman, 100 sampai 300 DPI, hasil zip
-   PNG per halaman berurutan.
+5. **PDF ke PNG**, semua atau rentang halaman, 100 sampai 300 DPI. Satu
+   halaman hasil langsung berupa berkas PNG, banyak halaman berupa zip
+   berisi PNG per halaman berurutan.
 6. **Word ke PDF** dari dokumen .docx, dikonversi di browser.
 7. **Info PDF**, jumlah halaman, ukuran, metadata, ukuran halaman pertama.
 8. **Kompres PDF** dasar dengan laporan ukuran jujur, unduhan selalu yang

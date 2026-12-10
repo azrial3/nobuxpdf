@@ -230,7 +230,7 @@ async function alatPdfKePng(berkas, opsi) {
   }
   const dpi = parseInt(opsi.dpi, 10) || 150;
   const indeks = uraiRentang(opsi.rentang, doc.numPages, false);
-  const zip = new JSZip();
+  const hasilPng = [];
   for (const i of indeks) {
     const halaman = await doc.getPage(i + 1);
     const viewport = halaman.getViewport({ scale: dpi / 72 });
@@ -242,8 +242,22 @@ async function alatPdfKePng(berkas, opsi) {
     ctx.fillRect(0, 0, kanvas.width, kanvas.height);
     await halaman.render({ canvasContext: ctx, viewport }).promise;
     const png = await new Promise((selesai) => kanvas.toBlob(selesai, "image/png"));
-    zip.file(namaDasar(berkas[0].name) + "-halaman-" + String(i + 1).padStart(3, "0") + ".png", png);
+    hasilPng.push({
+      nama: namaDasar(berkas[0].name) + "-halaman-" + String(i + 1).padStart(3, "0") + ".png",
+      blob: png,
+    });
   }
+  /* Satu halaman hasil langsung berupa berkas PNG, tanpa zip. Ini berlaku
+     juga bila rentang memilih satu halaman dari PDF banyak halaman. */
+  if (hasilPng.length === 1) {
+    return {
+      blob: hasilPng[0].blob,
+      filename: hasilPng[0].nama,
+      message: "1 halaman dirender menjadi PNG " + dpi + " DPI.",
+    };
+  }
+  const zip = new JSZip();
+  for (const hasil of hasilPng) zip.file(hasil.nama, hasil.blob);
   return {
     blob: await zip.generateAsync({ type: "blob" }),
     filename: namaDasar(berkas[0].name) + "-png.zip",
@@ -520,7 +534,9 @@ function deteksiSudutDokumen(kanvas) {
 /* Warp perspektif ke rasio A4 tegak, kertas memenuhi seluruh keluaran. */
 function luruskanPerspektif(kanvas, deteksi) {
   const [tl, tr, br, bl] = deteksi.sudut;
-  const lebarKeluar = 1800;
+  /* Keluaran 2200 piksel lebar, sekitar 266 ppi di A4, supaya goresan
+     tipis tetap punya piksel cukup untuk ditegaskan. */
+  const lebarKeluar = 2200;
   const tinggiKeluar = Math.round(lebarKeluar * A4.tinggi / A4.lebar);
   const w = kanvas.width, h = kanvas.height;
   const sumber = kanvas.getContext("2d").getImageData(0, 0, w, h).data;
@@ -580,17 +596,28 @@ function potongKeA4(kanvas) {
   let w = kanvas.width, h = kanvas.height;
   if (w / h > rasio) w = Math.round(h * rasio); else h = Math.round(w / rasio);
   const keluar = document.createElement("canvas");
-  keluar.width = 1800;
-  keluar.height = Math.round(1800 * A4.tinggi / A4.lebar);
+  keluar.width = 2200;
+  keluar.height = Math.round(2200 * A4.tinggi / A4.lebar);
   keluar.getContext("2d").drawImage(kanvas,
     Math.round((kanvas.width - w) / 2), Math.round((kanvas.height - h) / 2), w, h,
     0, 0, keluar.width, keluar.height);
   return keluar;
 }
 
-/* Peningkatan ala scan flatbed: latar kertas diputihkan dengan normalisasi
-   terhadap latar lokal, tulisan dipertahankan tajam. Hitam putih memakai
-   ambang adaptif lokal supaya tulisan tangan pudar tidak hilang. */
+/* Peningkatan dokumen agresif ala aplikasi pemindai yang bagus. Keluhan
+   nyata: tulisan pensil tipis masih pudar dan putus putus sesudah
+   normalisasi latar biasa. Rangkaian barunya:
+   1. Penajaman unsharp kuat untuk memperdalam inti goresan.
+   2. Latar kertas diestimasi per sel kisi dari persentil 90 kecerahan,
+      lalu diinterpolasi halus. Estimasi ini tidak ikut turun di sekitar
+      tulisan seperti blur besar, jadi pembagian terhadap latar bersih.
+   3. Kurva tinta: kecerahan ternormalisasi diubah menjadi kekuatan tinta.
+      Garis buku yang hanya sedikit lebih gelap dari kertas ditekan mendekati
+      putih, sedangkan goresan pensil pudar ditarik menjadi gelap tegas.
+   4. Kekuatan tinta didilasi satu piksel secara terkendali supaya goresan
+      yang putus menyambung dan tampak sedikit lebih tebal, tanpa meleber.
+   Mode warna mempertahankan rona asli lewat penskalaan saluran warna,
+   mode hitam putih memakai ambang pada kekuatan tinta yang sama. */
 function bersihkanScan(kanvas, hitamPutih) {
   const w = kanvas.width, h = kanvas.height;
   const ctx = kanvas.getContext("2d");
@@ -600,39 +627,177 @@ function bersihkanScan(kanvas, hitamPutih) {
   for (let i = 0; i < w * h; i++) {
     abu[i] = 0.299 * data[i * 4] + 0.587 * data[i * 4 + 1] + 0.114 * data[i * 4 + 2];
   }
-  /* Penajaman unsharp mask: goresan pensil atau tinta yang tipis menjadi
-     tegas sebelum kontras ditingkatkan, tanpa menebalkan garis buku. */
+  /* 0. Redam derau dan tekstur kertas di area rata: piksel yang dekat
+     dengan rata-rata tetangganya diganti rata-rata itu, tepi tulisan yang
+     jauh dari rata-rata dipertahankan. Tanpa ini tekstur kertas kusut
+     berubah menjadi bintik abu-abu sesudah kurva tinta. */
+  const rataTetangga = blurKotak(abu, w, h, 2);
+  for (let i = 0; i < w * h; i++) {
+    if (Math.abs(abu[i] - rataTetangga[i]) < 20) abu[i] = rataTetangga[i];
+  }
+  /* 1. Unsharp mask kuat. */
   const buram = blurKotak(abu, w, h, 2);
   for (let i = 0; i < w * h; i++) {
-    const delta = (abu[i] - buram[i]) * 1.1;
+    const delta = (abu[i] - buram[i]) * 1.25;
     for (let c = 0; c < 3; c++) {
       data[i * 4 + c] = Math.max(0, Math.min(255, Math.round(data[i * 4 + c] + delta)));
     }
     abu[i] = Math.max(0, Math.min(255, abu[i] + delta));
   }
-  if (hitamPutih) {
-    /* Rata-rata lokal lewat blur kotak besar sebagai ambang adaptif. */
-    const lokal = blurKotak(abu, w, h, Math.max(12, Math.round(Math.min(w, h) * 0.02)));
-    for (let i = 0; i < w * h; i++) {
-      const nilai = abu[i] > lokal[i] - 16 ? 255 : 0;
-      data[i * 4] = data[i * 4 + 1] = data[i * 4 + 2] = nilai;
-      data[i * 4 + 3] = 255;
-    }
-  } else {
-    /* Latar lokal dari blur besar: piksel dibagi latarnya, kertas yang
-       kekuningan atau berbayang menjadi putih, tinta tetap gelap. */
-    const latar = blurKotak(abu, w, h, Math.max(20, Math.round(Math.min(w, h) * 0.035)));
-    for (let i = 0; i < w * h; i++) {
-      const acuan = Math.max(60, latar[i]);
-      for (let c = 0; c < 3; c++) {
-        let nilai = data[i * 4 + c] / acuan * 255;
-        /* Dekati putih bersih tanpa memudarkan tinta. */
-        if (nilai > 242) nilai = 255;
-        else nilai = Math.pow(Math.max(0, Math.min(255, nilai)) / 255, 1.55) * 255;
-        data[i * 4 + c] = Math.round(Math.max(0, Math.min(255, nilai)));
+  /* 2. Estimasi latar per sel kisi, persentil 90 kecerahan tiap sel. */
+  const sel = Math.max(48, Math.round(Math.min(w, h) / 28));
+  const gw = Math.ceil(w / sel), gh = Math.ceil(h / sel);
+  const kisi = new Float32Array(gw * gh);
+  const histogram = new Int32Array(256);
+  for (let gy = 0; gy < gh; gy++) {
+    for (let gx = 0; gx < gw; gx++) {
+      histogram.fill(0);
+      const xAwal = gx * sel, yAwal = gy * sel;
+      const xAkhir = Math.min(w, xAwal + sel), yAkhir = Math.min(h, yAwal + sel);
+      for (let y = yAwal; y < yAkhir; y++) {
+        for (let x = xAwal; x < xAkhir; x++) histogram[Math.round(abu[y * w + x])]++;
       }
-      data[i * 4 + 3] = 255;
+      const target = (xAkhir - xAwal) * (yAkhir - yAwal) * 0.9;
+      let kumulatif = 0, nilai = 255;
+      for (let v = 0; v < 256; v++) {
+        kumulatif += histogram[v];
+        if (kumulatif >= target) { nilai = v; break; }
+      }
+      kisi[gy * gw + gx] = Math.max(70, nilai);
     }
+  }
+  /* Pemetaan interpolasi latar per kolom dan baris, dihitung sekali. */
+  const petaX = [], petaY = [];
+  for (let x = 0; x < w; x++) {
+    const posisi = (x + 0.5) / sel - 0.5;
+    const x0 = Math.max(0, Math.min(gw - 1, Math.floor(posisi)));
+    petaX.push([x0, Math.min(gw - 1, x0 + 1), Math.max(0, Math.min(1, posisi - Math.floor(posisi)))]);
+  }
+  for (let y = 0; y < h; y++) {
+    const posisi = (y + 0.5) / sel - 0.5;
+    const y0 = Math.max(0, Math.min(gh - 1, Math.floor(posisi)));
+    petaY.push([y0, Math.min(gh - 1, y0 + 1), Math.max(0, Math.min(1, posisi - Math.floor(posisi)))]);
+  }
+  /* 3. Kurva tinta dari kecerahan ternormalisasi terhadap latar. */
+  const tinta = new Float32Array(w * h);
+  const latarPiksel = new Float32Array(w * h);
+  for (let y = 0; y < h; y++) {
+    const [gy0, gy1, fy] = petaY[y];
+    for (let x = 0; x < w; x++) {
+      const [gx0, gx1, fx] = petaX[x];
+      const latar =
+        (kisi[gy0 * gw + gx0] * (1 - fx) + kisi[gy0 * gw + gx1] * fx) * (1 - fy) +
+        (kisi[gy1 * gw + gx0] * (1 - fx) + kisi[gy1 * gw + gx1] * fx) * fy;
+      const i = y * w + x;
+      latarPiksel[i] = latar;
+      const ternormalisasi = abu[i] / latar;
+      /* Zona mati kecil membuang sisa tekstur kertas yang sangat tipis. */
+      const t = Math.max(0, Math.min(1, ((0.96 - ternormalisasi) / 0.34 - 0.07) / 0.93));
+      tinta[i] = Math.pow(t, 0.9);
+    }
+  }
+  /* Garis buku adalah goresan mendatar yang sangat panjang dan tipis,
+     sedangkan tulisan tangan jarang membentuk garis mendatar sepanjang itu.
+     Piksel tinta yang termasuk rentetan mendatar panjang dan tidak punya
+     goresan tegak yang melintasinya ditekan memudar, tulisan yang duduk
+     di atas garis tetap dipertahankan oleh goresan tegaknya. */
+  const rentangMinimum = Math.round(w * 0.012);
+  const jarakTegak = Math.max(10, Math.round(h * 0.0045));
+  for (let y = 0; y < h; y++) {
+    let awalRentang = -1;
+    for (let x = 0; x <= w; x++) {
+      const bertinta = x < w && tinta[y * w + x] > 0.3;
+      if (bertinta && awalRentang < 0) awalRentang = x;
+      if (!bertinta && awalRentang >= 0) {
+        if (x - awalRentang >= rentangMinimum) {
+          const yAtas = Math.max(0, y - jarakTegak), yBawah = Math.min(h - 1, y + jarakTegak);
+          for (let xx = awalRentang; xx < x; xx++) {
+            if (tinta[yAtas * w + xx] <= 0.3 && tinta[yBawah * w + xx] <= 0.3) {
+              tinta[y * w + xx] *= 0.3;
+            }
+          }
+        }
+        awalRentang = -1;
+      }
+    }
+  }
+  /* 4. Dilasi tinta satu piksel, terpisah mendatar lalu tegak, dilemahkan
+     supaya hanya menyambung dan menebalkan secukupnya. */
+  const tintaLebar = new Float32Array(w * h);
+  const sementara = new Float32Array(w * h);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = y * w + x;
+      sementara[i] = Math.max(tinta[i],
+        tinta[y * w + Math.max(0, x - 1)], tinta[y * w + Math.min(w - 1, x + 1)]);
+    }
+  }
+  const dilasiSatu = new Float32Array(w * h);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = y * w + x;
+      dilasiSatu[i] = Math.max(sementara[i],
+        sementara[Math.max(0, y - 1) * w + x], sementara[Math.min(h - 1, y + 1) * w + x]);
+    }
+  }
+  /* Cincin kedua lebih lemah: goresan tampak lebih tebal dan menyambung
+     tanpa menjadi gumpalan, terutama dari foto beresolusi terbatas. */
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = y * w + x;
+      sementara[i] = Math.max(dilasiSatu[i],
+        dilasiSatu[y * w + Math.max(0, x - 1)], dilasiSatu[y * w + Math.min(w - 1, x + 1)]);
+    }
+  }
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = y * w + x;
+      const melebarDua = Math.max(sementara[i],
+        sementara[Math.max(0, y - 1) * w + x], sementara[Math.min(h - 1, y + 1) * w + x]);
+      tintaLebar[i] = Math.max(tinta[i], dilasiSatu[i] * 0.9, melebarDua * 0.5);
+    }
+  }
+  for (let i = 0; i < w * h; i++) {
+    if (hitamPutih) {
+      /* Garis buku berkekuatan tinta rendah hilang, tulisan pudar lolos. */
+      const nilai = tintaLebar[i] > 0.3 ? 0 : 255;
+      data[i * 4] = data[i * 4 + 1] = data[i * 4 + 2] = nilai;
+    } else if (Math.max(data[i * 4], data[i * 4 + 1], data[i * 4 + 2]) > 0 &&
+        (Math.max(data[i * 4], data[i * 4 + 1], data[i * 4 + 2]) -
+         Math.min(data[i * 4], data[i * 4 + 1], data[i * 4 + 2])) /
+        Math.max(data[i * 4], data[i * 4 + 1], data[i * 4 + 2]) > 0.55) {
+      /* Elemen berwarna jenuh seperti logo dipertahankan hidup: saluran
+         warna dinormalisasi terhadap latar kertas lalu kejenuhannya
+         dikuatkan, bukan dihitamkan atau diputihkan oleh kurva tinta. */
+      const acuan = Math.max(70, latarPiksel[i]);
+      let r = data[i * 4] / acuan * 255;
+      let g = data[i * 4 + 1] / acuan * 255;
+      let b = data[i * 4 + 2] / acuan * 255;
+      const rataWarna = (r + g + b) / 3;
+      r = rataWarna + (r - rataWarna) * 1.25;
+      g = rataWarna + (g - rataWarna) * 1.25;
+      b = rataWarna + (b - rataWarna) * 1.25;
+      data[i * 4] = Math.round(Math.max(0, Math.min(255, r)));
+      data[i * 4 + 1] = Math.round(Math.max(0, Math.min(255, g)));
+      data[i * 4 + 2] = Math.round(Math.max(0, Math.min(255, b)));
+    } else if (tintaLebar[i] <= 0.1) {
+      /* Latar kertas dikunci putih rata bersih, tanpa gradasi dan tanpa
+         sisa tekstur, seperti hasil scan yang bagus. */
+      data[i * 4] = data[i * 4 + 1] = data[i * 4 + 2] = 255;
+    } else {
+      const target = 255 * (1 - tintaLebar[i] * 0.97);
+      const faktor = Math.min(1.6, target / Math.max(1, abu[i]));
+      let r = data[i * 4] * faktor, g = data[i * 4 + 1] * faktor, b = data[i * 4 + 2] * faktor;
+      /* Sedikit penguatan kejenuhan supaya tinta berwarna tetap hidup. */
+      const rata = (r + g + b) / 3;
+      r = rata + (r - rata) * 1.12;
+      g = rata + (g - rata) * 1.12;
+      b = rata + (b - rata) * 1.12;
+      data[i * 4] = Math.round(Math.max(0, Math.min(255, r)));
+      data[i * 4 + 1] = Math.round(Math.max(0, Math.min(255, g)));
+      data[i * 4 + 2] = Math.round(Math.max(0, Math.min(255, b)));
+    }
+    data[i * 4 + 3] = 255;
   }
   ctx.putImageData(gambar, 0, 0);
   return kanvas;
@@ -787,7 +952,7 @@ const ALAT = [
       </div>` },
   { id: "pdf2png", ikon: "📄", judul: "PDF ke PNG", ket: "Render halaman PDF menjadi gambar PNG.", multi: false,
     terima: ".pdf,application/pdf", jalan: alatPdfKePng,
-    bantuan: "Hasil selalu berupa zip berisi PNG per halaman dengan nama berurutan, termasuk bila hanya satu halaman. Kosongkan rentang untuk semua halaman.",
+    bantuan: "Bila hasilnya satu halaman, unduhannya langsung berkas PNG. Bila banyak halaman, hasilnya zip berisi PNG per halaman dengan nama berurutan. Kosongkan rentang untuk semua halaman.",
     ekstra: `<label class="baris" for="f-rentang">Rentang halaman (kosongkan untuk semua)</label>
       <input type="text" id="f-rentang" name="rentang" placeholder="Contoh: 1-3,5">
       <label class="baris" for="f-dpi">Resolusi</label>
