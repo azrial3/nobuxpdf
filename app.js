@@ -6,7 +6,7 @@ const CDN = {
   PDFLib: "pdf-lib",
   JSZip: "JSZip",
   pdfjsLib: "PDF.js",
-  mammoth: "Mammoth",
+  docx: "docx-preview",
   html2canvas: "html2canvas",
 };
 
@@ -84,6 +84,29 @@ function blobPdf(byte) {
   return new Blob([byte], { type: "application/pdf" });
 }
 
+/* Pratinjau halaman dari byte PDF hasil, dirender PDF.js pada lebar
+   secukupnya untuk ponsel. Dipakai semua alat yang hasilnya PDF supaya
+   pengguna bisa menilai hasil sebelum mengunduh. Label opsional dipakai
+   bila nomor halaman hasil berbeda dari urutannya, misalnya pisah rentang. */
+async function pratinjauDariPdf(byte, label) {
+  const doc = await pdfjsLib.getDocument({ data: byte.slice() }).promise;
+  const pratinjau = [];
+  for (let i = 0; i < doc.numPages; i++) {
+    const halaman = await doc.getPage(i + 1);
+    const dasar = halaman.getViewport({ scale: 1 });
+    const viewport = halaman.getViewport({ scale: 760 / dasar.width });
+    const kanvas = document.createElement("canvas");
+    kanvas.width = Math.ceil(viewport.width);
+    kanvas.height = Math.ceil(viewport.height);
+    const ctx = kanvas.getContext("2d");
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, kanvas.width, kanvas.height);
+    await halaman.render({ canvasContext: ctx, viewport }).promise;
+    pratinjau.push(await buatPratinjau(kanvas, (label && label[i]) || ("Halaman " + (i + 1))));
+  }
+  return pratinjau;
+}
+
 /* ---------- Alat PDF dasar ---------- */
 
 async function alatGabung(berkas) {
@@ -96,10 +119,11 @@ async function alatGabung(berkas) {
     halaman.forEach((h) => keluar.addPage(h));
     total += doc.getPageCount();
   }
+  const byte = await keluar.save();
   return {
-    blob: blobPdf(await keluar.save()),
+    blob: blobPdf(byte),
     filename: "gabungan-nobuxpdf.pdf",
-    message: berkas.length + " PDF berhasil digabung menjadi " + total + " halaman.",
+    pratinjau: await pratinjauDariPdf(byte),
   };
 }
 
@@ -118,17 +142,18 @@ async function alatPisah(berkas, opsi) {
     return {
       blob: await zip.generateAsync({ type: "blob" }),
       filename: namaDasar(berkas[0].name) + "-per-halaman.zip",
-      message: "PDF dipisah menjadi " + total + " berkas, satu PDF per halaman, di dalam zip.",
+      pratinjau: await pratinjauDariPdf(new Uint8Array(await berkas[0].arrayBuffer())),
     };
   }
   const indeks = uraiRentang(opsi.rentang, total, true);
   const keluar = await PDFLib.PDFDocument.create();
   const halaman = await keluar.copyPages(doc, indeks);
   halaman.forEach((h) => keluar.addPage(h));
+  const byte = await keluar.save();
   return {
-    blob: blobPdf(await keluar.save()),
+    blob: blobPdf(byte),
     filename: namaDasar(berkas[0].name) + "-terpilih.pdf",
-    message: indeks.length + " halaman terpilih berhasil diambil menjadi PDF baru.",
+    pratinjau: await pratinjauDariPdf(byte, indeks.map((i) => "Halaman " + (i + 1))),
   };
 }
 
@@ -141,10 +166,11 @@ async function alatPutar(berkas, opsi) {
     const kini = halaman.getRotation().angle || 0;
     halaman.setRotation(PDFLib.degrees(((kini + derajat) % 360 + 360) % 360));
   }
+  const byte = await doc.save();
   return {
-    blob: blobPdf(await doc.save()),
+    blob: blobPdf(byte),
     filename: namaDasar(berkas[0].name) + "-diputar.pdf",
-    message: indeks.length + " halaman diputar " + derajat + " derajat.",
+    pratinjau: await pratinjauDariPdf(byte),
   };
 }
 
@@ -152,7 +178,6 @@ async function alatInfo(berkas) {
   const doc = await bacaPdf(berkas[0]);
   const pertama = doc.getPage(0).getSize();
   return {
-    message: "Info PDF berhasil dibaca.",
     info: {
       nama: berkas[0].name,
       halaman: doc.getPageCount(),
@@ -178,11 +203,10 @@ async function alatKompres(berkas) {
     blob: blobPdf(dipilih),
     filename: namaDasar(berkas[0].name) + "-kompres.pdf",
     message: lebihKecil
-      ? "Ukuran turun dari " + ukuranTeks(asli.length) + " menjadi " + ukuranTeks(hasil.length) +
+      ? "Ukuran: " + ukuranTeks(asli.length) + " menjadi " + ukuranTeks(hasil.length) +
         " (hemat " + persen.toFixed(1).replace(".", ",") + " persen)."
-      : "Kompresi dasar tidak membuat berkas ini lebih kecil (" + ukuranTeks(asli.length) +
-        " menjadi " + ukuranTeks(hasil.length) + "), jadi unduhan yang diberikan adalah berkas aslinya. " +
-        "Kompres dasar tidak mengecilkan gambar tertanam.",
+      : "Ukuran: " + ukuranTeks(asli.length) + " tidak menjadi lebih kecil, unduhan adalah berkas aslinya.",
+    pratinjau: await pratinjauDariPdf(dipilih),
   };
 }
 
@@ -206,10 +230,11 @@ async function alatWatermark(berkas, opsi) {
       rotate: PDFLib.degrees(45),
     });
   }
+  const byte = await doc.save();
   return {
-    blob: blobPdf(await doc.save()),
+    blob: blobPdf(byte),
     filename: namaDasar(berkas[0].name) + "-watermark.pdf",
-    message: "Watermark \"" + teks + "\" dicap diagonal di " + doc.getPageCount() + " halaman.",
+    pratinjau: await pratinjauDariPdf(byte),
   };
 }
 
@@ -256,7 +281,6 @@ async function alatPdfKePng(berkas, opsi) {
     return {
       blob: hasilPng[0].blob,
       filename: hasilPng[0].nama,
-      message: "1 halaman dirender menjadi PNG " + dpi + " DPI.",
       pratinjau,
     };
   }
@@ -265,7 +289,6 @@ async function alatPdfKePng(berkas, opsi) {
   return {
     blob: await zip.generateAsync({ type: "blob" }),
     filename: namaDasar(berkas[0].name) + "-png.zip",
-    message: indeks.length + " halaman dirender menjadi PNG " + dpi + " DPI di dalam zip.",
     pratinjau,
   };
 }
@@ -640,10 +663,30 @@ function bersihkanScan(kanvas, hitamPutih) {
   for (let i = 0; i < w * h; i++) {
     if (Math.abs(abu[i] - rataTetangga[i]) < 20) abu[i] = rataTetangga[i];
   }
-  /* 1. Unsharp mask kuat. */
+  /* Ukur kegelapan goresan sumber untuk menentukan kekuatan penegasan.
+     Dokumen cetak goresannya sudah gelap dan tebal, rata-rata kecerahan
+     ternormalisasi piksel tintanya rendah, jadi cukup diputihkan latarnya
+     tanpa penebalan agresif yang membuat huruf menyatu. Tulisan tangan
+     pensil yang pudar rata-ratanya jauh lebih tinggi dan tetap ditegaskan
+     penuh. kekuatan 0 berarti dokumen cetak, 1 berarti tulisan pudar. */
+  const histAbu = new Int32Array(256);
+  for (let i = 0; i < w * h; i++) histAbu[Math.max(0, Math.min(255, Math.round(abu[i])))]++;
+  let kumulatifAbu = 0, latarGlobal = 255;
+  for (let v = 0; v < 256; v++) {
+    kumulatifAbu += histAbu[v];
+    if (kumulatifAbu >= w * h * 0.9) { latarGlobal = Math.max(70, v); break; }
+  }
+  let jumlahTinta = 0, jumlahNormTinta = 0;
+  for (let i = 0; i < w * h; i++) {
+    const norm = abu[i] / latarGlobal;
+    if (norm < 0.85) { jumlahTinta++; jumlahNormTinta += norm; }
+  }
+  const rataNormTinta = jumlahTinta ? jumlahNormTinta / jumlahTinta : 0.3;
+  const kekuatan = Math.max(0, Math.min(1, (rataNormTinta - 0.3) / 0.25));
+  /* 1. Unsharp mask, kekuatannya mengikuti kebutuhan penegasan. */
   const buram = blurKotak(abu, w, h, 2);
   for (let i = 0; i < w * h; i++) {
-    const delta = (abu[i] - buram[i]) * 1.25;
+    const delta = (abu[i] - buram[i]) * (0.55 + 0.7 * kekuatan);
     for (let c = 0; c < 3; c++) {
       data[i * 4 + c] = Math.max(0, Math.min(255, Math.round(data[i * 4 + c] + delta)));
     }
@@ -759,13 +802,15 @@ function bersihkanScan(kanvas, hitamPutih) {
       const i = y * w + x;
       const melebarDua = Math.max(sementara[i],
         sementara[Math.max(0, y - 1) * w + x], sementara[Math.min(h - 1, y + 1) * w + x]);
-      tintaLebar[i] = Math.max(tinta[i], dilasiSatu[i] * 0.9, melebarDua * 0.5);
+      tintaLebar[i] = Math.max(tinta[i], dilasiSatu[i] * 0.9 * kekuatan, melebarDua * 0.5 * kekuatan);
     }
   }
   for (let i = 0; i < w * h; i++) {
     if (hitamPutih) {
-      /* Garis buku berkekuatan tinta rendah hilang, tulisan pudar lolos. */
-      const nilai = tintaLebar[i] > 0.3 ? 0 : 255;
+      /* Ambang hitam putih adaptif: dokumen cetak memakai ambang lebih
+         tinggi supaya huruf tidak menebal dan menyatu, tulisan pudar
+         memakai ambang rendah supaya goresan tipis tidak hilang. */
+      const nilai = tintaLebar[i] > 0.55 - 0.25 * kekuatan ? 0 : 255;
       data[i * 4] = data[i * 4 + 1] = data[i * 4 + 2] = nilai;
     } else if (Math.max(data[i * 4], data[i * 4 + 1], data[i * 4 + 2]) > 0 &&
         (Math.max(data[i * 4], data[i * 4 + 1], data[i * 4 + 2]) -
@@ -900,18 +945,158 @@ async function alatGambar(berkas, opsi) {
       halaman.drawImage(tertanam, { x: 0, y: 0, width: lebarHalaman, height: tinggiHalaman });
     }
   }
-  let message = berkas.length + " gambar menjadi PDF " + berkas.length +
-    (opsi.mode === "scan" ? " halaman A4 penuh tanpa margin." : " halaman mengikuti rasio gambar, tanpa margin.");
-  if (opsi.mode === "scan") {
-    if (diluruskan) message += " " + diluruskan + " dokumen terdeteksi tepinya dan diluruskan seperti hasil scan.";
-    if (tidakTerdeteksi) {
-      message += " " + tidakTerdeteksi + " gambar tepinya tidak terdeteksi dengan yakin, jadi tidak diluruskan; gambar utuh dipenuhi ke halaman dan kontrasnya ditingkatkan.";
-    }
+  const hasil = {
+    blob: blobPdf(await doc.save()), filename: "gambar-nobuxpdf.pdf", pratinjau,
+  };
+  if (tidakTerdeteksi) {
+    hasil.message = tidakTerdeteksi +
+      " gambar tepinya tidak terdeteksi dengan yakin, jadi tidak diluruskan; gambar utuh dipenuhi ke halaman dan kontrasnya ditingkatkan.";
   }
-  return { blob: blobPdf(await doc.save()), filename: "gambar-nobuxpdf.pdf", message, pratinjau };
+  return hasil;
 }
 
 /* ---------- Word ke PDF ---------- */
+
+/* docx-preview hanya memecah halaman pada penanda page break dokumen,
+   jadi dokumen panjang mengalir menjadi satu section raksasa. Fungsi ini
+   membagi blok isi section ke halaman halaman seukuran kertas dokumen,
+   mengulang header dan footer di tiap halaman, seperti Word memotong
+   halaman. Tabel besar dibagi per baris, paragraf sangat panjang dibagi
+   per kata, supaya tidak ada isi yang terpotong di tengah baris. */
+function pecahHalamanWord(wadah) {
+  const hasil = [];
+  wadah.querySelectorAll("section.docx").forEach((sec) => {
+    const cs = getComputedStyle(sec);
+    const tinggiHalaman = parseFloat(cs.minHeight) || sec.offsetHeight;
+    const artikel = sec.querySelector(":scope > article");
+    if (!artikel) { hasil.push(sec); return; }
+    const header = sec.querySelector(":scope > header");
+    const footer = sec.querySelector(":scope > footer");
+    /* Header dan footer diposisikan mutlak di area margin. Bentuk aslinya
+       memakai margin negatif yang digambar html2canvas menjadi batang
+       berwarna menutupi teks header. */
+    const padKiri = parseFloat(cs.paddingLeft), padKanan = parseFloat(cs.paddingRight);
+    if (header) {
+      header.style.cssText += ";position:absolute;left:" + padKiri + "px;right:" + padKanan +
+        "px;top:" + Math.max(0, parseFloat(cs.paddingTop) - header.offsetHeight - 8) +
+        "px;margin:0;";
+    }
+    if (footer) {
+      footer.style.cssText += ";position:absolute;left:" + padKiri + "px;right:" + padKanan +
+        "px;bottom:" + Math.max(0, parseFloat(cs.paddingBottom) * 0.45) + "px;margin:0;";
+    }
+    if (sec.offsetHeight <= tinggiHalaman + 2) { hasil.push(sec); return; }
+    const lain = Array.from(sec.children).filter(
+      (el) => el !== artikel && el !== header && el !== footer);
+    const tinggiIsiMaks = tinggiHalaman -
+      parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
+    const simpul = Array.from(artikel.childNodes).filter(
+      (n) => n.nodeType === 1 || (n.textContent || "").trim());
+    const halamanBaru = [];
+    let art = null;
+    function halamanBerikut() {
+      const s = sec.cloneNode(false);
+      s.style.height = tinggiHalaman + "px";
+      s.style.minHeight = tinggiHalaman + "px";
+      if (header) s.appendChild(header.cloneNode(true));
+      art = artikel.cloneNode(false);
+      s.appendChild(art);
+      if (footer) s.appendChild(footer.cloneNode(true));
+      sec.parentNode.insertBefore(s, sec);
+      halamanBaru.push(s);
+    }
+    function tinggiIsi() {
+      if (!art.children.length) return 0;
+      const atas = art.getBoundingClientRect().top;
+      let maks = 0;
+      for (const el of art.children) {
+        const bawah = el.getBoundingClientRect().bottom - atas +
+          parseFloat(getComputedStyle(el).marginBottom || 0);
+        if (bawah > maks) maks = bawah;
+      }
+      return maks;
+    }
+    function muat() { return tinggiIsi() <= tinggiIsiMaks + 1; }
+    function letakkan(simpulIsi) {
+      art.appendChild(simpulIsi);
+      if (muat()) return;
+      if (art.children.length > 1) {
+        art.removeChild(simpulIsi);
+        halamanBerikut();
+        letakkan(simpulIsi);
+        return;
+      }
+      if (simpulIsi.tagName === "TABLE") { bagiTabel(simpulIsi); return; }
+      if (simpulIsi.tagName === "P") { bagiParagraf(simpulIsi); return; }
+      /* Blok tunggal yang lebih tinggi dari halaman, misalnya gambar besar:
+         biarkan utuh di halamannya, isi berikutnya mulai halaman baru. */
+      halamanBerikut();
+    }
+    function bagiTabel(tabel) {
+      const baris = Array.from(tabel.querySelectorAll(":scope > tbody > tr, :scope > tr"));
+      if (baris.length < 2) { halamanBerikut(); return; }
+      art.removeChild(tabel);
+      let sisa = baris.slice();
+      while (sisa.length) {
+        const salinan = tabel.cloneNode(false);
+        const tubuh = document.createElement("tbody");
+        salinan.appendChild(tubuh);
+        art.appendChild(salinan);
+        let terisi = 0;
+        while (sisa.length) {
+          tubuh.appendChild(sisa[0]);
+          if (!muat() && terisi > 0) { tubuh.removeChild(sisa[0]); break; }
+          sisa.shift(); terisi++;
+          if (!muat()) break;
+        }
+        if (sisa.length) halamanBerikut();
+      }
+    }
+    function bagiParagraf(paragraf) {
+      const potongan = [];
+      paragraf.childNodes.forEach((anak) => {
+        if (anak.nodeType === 3) {
+          anak.textContent.split(/(\s+)/).forEach((kata) => {
+            if (kata) potongan.push(document.createTextNode(kata));
+          });
+        } else if (anak.nodeType === 1 && anak.textContent.trim() &&
+                   !anak.querySelector("img, table")) {
+          anak.textContent.split(/(\s+)/).forEach((kata) => {
+            if (!kata) return;
+            const s = anak.cloneNode(false);
+            s.textContent = kata;
+            potongan.push(s);
+          });
+        } else {
+          potongan.push(anak.cloneNode(true));
+        }
+      });
+      art.removeChild(paragraf);
+      let salinan = paragraf.cloneNode(false);
+      art.appendChild(salinan);
+      for (const potong of potongan) {
+        salinan.appendChild(potong);
+        if (!muat() && salinan.childNodes.length > 1) {
+          salinan.removeChild(potong);
+          halamanBerikut();
+          salinan = paragraf.cloneNode(false);
+          art.appendChild(salinan);
+          salinan.appendChild(potong);
+        }
+      }
+    }
+    halamanBerikut();
+    simpul.forEach(letakkan);
+    /* Unsur lain seperti catatan kaki ditaruh di halaman terakhir. */
+    if (lain.length && halamanBaru.length) {
+      const terakhir = halamanBaru[halamanBaru.length - 1];
+      lain.forEach((el) => terakhir.insertBefore(el, terakhir.querySelector(":scope > footer")));
+    }
+    sec.remove();
+    hasil.push.apply(hasil, halamanBaru);
+  });
+  return hasil;
+}
 
 async function alatWord(berkas) {
   const f = berkas[0];
@@ -921,53 +1106,98 @@ async function alatWord(berkas) {
   if (!/\.docx$/i.test(f.name)) {
     throw galat("Berkas \"" + f.name + "\" bukan dokumen Word .docx.");
   }
-  let hasilMammoth;
-  try {
-    hasilMammoth = await mammoth.convertToHtml({ arrayBuffer: await f.arrayBuffer() });
-  } catch (e) {
-    throw galat("Dokumen Word \"" + f.name + "\" tidak dapat dibaca. Berkas mungkin rusak atau bukan .docx yang valid.");
+  if (!window.docx || typeof docx.renderAsync !== "function") {
+    throw galat("Pustaka docx-preview gagal dimuat dari CDN. Periksa koneksi internet lalu muat ulang halaman.");
   }
+  /* docx-preview merender DOCX mendekati tampilan Word: ukuran dan margin
+     halaman, font, perataan, jarak, daftar, tabel, gambar, header, footer,
+     dan catatan kaki dipertahankan sebisa mungkin. Tiap section hasil render
+     adalah satu halaman dokumen, lalu digambar menjadi gambar tajam dan
+     dimasukkan ke PDF dengan ukuran halaman mengikuti dokumen aslinya. */
   const wadah = document.createElement("div");
-  wadah.style.cssText =
-    "position:fixed;left:-10000px;top:0;width:794px;padding:56px;background:#ffffff;color:#111111;" +
-    "font-family:Georgia,'Times New Roman',serif;font-size:16px;line-height:1.55;";
-  wadah.innerHTML = hasilMammoth.value || "<p></p>";
-  const gaya = document.createElement("style");
-  gaya.textContent =
-    "table{border-collapse:collapse;width:100%}td,th{border:1px solid #999;padding:6px 8px;text-align:left}" +
-    "img{max-width:100%}h1{font-size:26px}h2{font-size:21px}h3{font-size:18px}";
-  wadah.prepend(gaya);
+  wadah.style.cssText = "position:absolute;left:0;top:0;z-index:-9999;pointer-events:none;background:#ffffff;";
   document.body.appendChild(wadah);
   try {
-    const kanvas = await html2canvas(wadah, { scale: 2, backgroundColor: "#ffffff", logging: false });
+    try {
+      await docx.renderAsync(await f.arrayBuffer(), wadah, null, {
+        inWrapper: false,
+        ignoreWidth: false,
+        ignoreHeight: false,
+        ignoreFonts: false,
+        breakPages: true,
+        experimental: true,
+        renderHeaders: true,
+        renderFooters: true,
+        renderFootnotes: true,
+        renderEndnotes: true,
+      });
+    } catch (e) {
+      throw galat("Dokumen Word \"" + f.name + "\" tidak dapat dibaca. Berkas mungkin rusak atau bukan .docx yang valid.");
+    }
+    /* Alias font metrik setara dari CDN: perangkat tanpa Times New Roman,
+       Arial, Calibri, Cambria, Georgia, atau Courier New tetap merender
+       dokumen dengan lebar huruf yang sama seperti Word. */
+    const gayaFont = document.createElement("style");
+    const alias = [
+      ["Times New Roman", "tinos"], ["Arial", "arimo"], ["Calibri", "carlito"],
+      ["Cambria", "caladea"], ["Georgia", "gelasio"], ["Courier New", "cousine"],
+    ];
+    gayaFont.textContent = alias.map(([nama, berkas]) =>
+      [[400, "normal"], [700, "normal"], [400, "italic"], [700, "italic"]]
+        .map(([berat, miring]) =>
+          "@font-face{font-family:'" + nama + "';font-weight:" + berat +
+          ";font-style:" + miring + ";src:url(https://cdn.jsdelivr.net/npm/@fontsource/" +
+          berkas + "@5.1.0/files/" + berkas + "-latin-" + berat + "-" + miring +
+          ".woff2) format('woff2');}").join("")
+    ).join("") +
+      ".docx td,.docx th{padding:0 5.4pt;}" +
+      ".docx p.nbx-butir::before{content:none !important;}";
+    wadah.appendChild(gayaFont);
+    /* Butir daftar Word memakai glif daerah privat font Symbol yang tidak
+       ada di browser, jadi diganti tanda butir nyata supaya tampil. */
+    wadah.querySelectorAll("section.docx p[class*='docx-num']").forEach((p) => {
+      const isi = getComputedStyle(p, "::before").content || "";
+      const cocok = isi.match(/[\uF000-\uF8FF]/);
+      if (!cocok) return;
+      const peta = { "\uF0B7": "\u2022", "\uF0A7": "\u25AA", "\uF076": "\u2756",
+                     "\uF0D8": "\u27A2", "\uF0FC": "\u2713" };
+      const tanda = document.createElement("span");
+      tanda.textContent = (peta[cocok[0]] || "\u2022") + "\t";
+      p.insertBefore(tanda, p.firstChild);
+      p.classList.add("nbx-butir");
+    });
+    if (!wadah.querySelector("section.docx")) {
+      throw galat("Dokumen Word \"" + f.name + "\" tidak menghasilkan halaman. Berkas mungkin kosong atau rusak.");
+    }
+    /* Tunggu font dan gambar di dalam dokumen selesai dimuat supaya hasil
+       gambar halaman tidak kosong atau bergeser. */
+    if (document.fonts && document.fonts.ready) await document.fonts.ready;
+    await Promise.all(Array.from(wadah.querySelectorAll("img")).map((img) =>
+      img.complete ? Promise.resolve()
+        : new Promise((selesai) => { img.onload = selesai; img.onerror = selesai; })));
+    const bagian = pecahHalamanWord(wadah);
     const doc = await PDFLib.PDFDocument.create();
-    /* Potong kanvas panjang menjadi halaman A4 pada 150 DPI. */
-    const lebarHalamanPx = Math.round(A4.lebar / 72 * 150);
-    const tinggiHalamanPx = Math.round(A4.tinggi / 72 * 150);
-    const skala = lebarHalamanPx / kanvas.width;
-    const tinggiTotalPx = Math.round(kanvas.height * skala);
-    const jumlahHalaman = Math.max(1, Math.ceil(tinggiTotalPx / tinggiHalamanPx));
-    for (let i = 0; i < jumlahHalaman; i++) {
-      const potong = document.createElement("canvas");
-      potong.width = lebarHalamanPx;
-      potong.height = tinggiHalamanPx;
-      const ctx = potong.getContext("2d");
-      ctx.fillStyle = "#ffffff";
-      ctx.fillRect(0, 0, potong.width, potong.height);
-      const sumberY = (i * tinggiHalamanPx) / skala;
-      const sumberTinggi = Math.min(kanvas.height - sumberY, tinggiHalamanPx / skala);
-      ctx.drawImage(kanvas, 0, sumberY, kanvas.width, sumberTinggi,
-        0, 0, lebarHalamanPx, Math.round(sumberTinggi * skala));
-      const tertanam = await doc.embedJpg(await kanvasKeJpegByte(potong, 0.92));
-      const halaman = doc.addPage([A4.lebar, A4.tinggi]);
-      halaman.drawImage(tertanam, { x: 0, y: 0, width: A4.lebar, height: A4.tinggi });
+    const pratinjau = [];
+    for (let i = 0; i < bagian.length; i++) {
+      const el = bagian[i];
+      /* Ukuran section dalam piksel CSS pada 96 DPI, halaman PDF dalam
+         poin pada 72 DPI, jadi ukuran kertas dokumen dipertahankan. */
+      const lebarPt = el.offsetWidth * 72 / 96;
+      const tinggiPt = el.offsetHeight * 72 / 96;
+      /* Render sekitar 200 DPI supaya tajam dibaca dan dicetak. */
+      const skala = Math.min(3, Math.max(1.5, 1700 / Math.max(1, el.offsetWidth)));
+      const kanvas = await html2canvas(el, {
+        scale: skala, backgroundColor: "#ffffff", logging: false,
+      });
+      pratinjau.push(await buatPratinjau(kanvas, "Halaman " + (i + 1)));
+      const tertanam = await doc.embedJpg(await kanvasKeJpegByte(kanvas, 0.92));
+      const halaman = doc.addPage([lebarPt, tinggiPt]);
+      halaman.drawImage(tertanam, { x: 0, y: 0, width: lebarPt, height: tinggiPt });
     }
     return {
       blob: blobPdf(await doc.save()),
       filename: namaDasar(f.name) + ".pdf",
-      message: "Dokumen Word menjadi PDF " + jumlahHalaman + " halaman. " +
-        "Catatan: konversi browser menyederhanakan tata letak dan teks hasil tidak dapat dipilih, " +
-        "jadi periksa hasilnya sebelum dipakai resmi.",
+      pratinjau,
     };
   } finally {
     wadah.remove();
@@ -979,10 +1209,10 @@ async function alatWord(berkas) {
 const ALAT = [
   { id: "merge", ikon: "🧩", judul: "Gabung PDF", ket: "Satukan beberapa PDF menjadi satu berkas.", multi: true,
     terima: ".pdf,application/pdf", jalan: alatGabung,
-    bantuan: "Pilih dua PDF atau lebih. Urutan gabungan mengikuti daftar di bawah, gunakan tombol naik dan turun untuk mengatur." },
+    bantuan: "Pilih dua PDF atau lebih. Urutan gabungan mengikuti daftar di bawah, gunakan tombol naik dan turun untuk mengatur. Hasilnya ditampilkan sebagai pratinjau dulu sebelum diunduh." },
   { id: "split", ikon: "✂️", judul: "Pisah PDF", ket: "Ambil rentang halaman atau pisah semua halaman.", multi: false,
     terima: ".pdf,application/pdf", jalan: alatPisah,
-    bantuan: "Pilih rentang halaman seperti 1-3,5, atau pisah semua halaman menjadi zip berisi PDF per halaman.",
+    bantuan: "Pilih rentang halaman seperti 1-3,5, atau pisah semua halaman menjadi zip berisi PDF per halaman. Halaman hasil ditampilkan sebagai pratinjau dulu sebelum diunduh.",
     ekstra: `<label class="baris">Cara memisah</label>
       <div class="pilihan">
         <label><input type="radio" name="mode" value="rentang" checked> Rentang halaman<small>Hasil satu PDF berisi halaman terpilih.</small></label>
@@ -992,7 +1222,7 @@ const ALAT = [
       <input type="text" id="f-rentang" name="rentang" placeholder="Contoh: 1-3,5">` },
   { id: "rotate", ikon: "🔄", judul: "Putar PDF", ket: "Putar halaman 90, 180, atau 270 derajat.", multi: false,
     terima: ".pdf,application/pdf", jalan: alatPutar,
-    bantuan: "Kosongkan rentang untuk memutar semua halaman, atau isi rentang seperti 2,4-6 untuk halaman tertentu saja.",
+    bantuan: "Kosongkan rentang untuk memutar semua halaman, atau isi rentang seperti 2,4-6 untuk halaman tertentu saja. Hasilnya ditampilkan sebagai pratinjau dulu sebelum diunduh.",
     ekstra: `<label class="baris" for="f-derajat">Sudut putar</label>
       <select id="f-derajat" name="derajat"><option value="90">90 derajat</option><option value="180">180 derajat</option><option value="270">270 derajat</option></select>
       <label class="baris" for="f-rentang">Halaman yang diputar (kosongkan untuk semua)</label>
@@ -1019,16 +1249,16 @@ const ALAT = [
       <select id="f-dpi" name="dpi"><option value="100">100 DPI, ringan</option><option value="150" selected>150 DPI, seimbang</option><option value="200">200 DPI, tajam</option><option value="300">300 DPI, cetak</option></select>` },
   { id: "word", ikon: "📝", judul: "Word ke PDF", ket: "Dokumen .docx menjadi PDF.", multi: false,
     terima: ".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document", jalan: alatWord,
-    bantuan: "Pilih dokumen Word .docx. Konversi berjalan di browser dan menyederhanakan tata letak: font, spasi, dan pemotongan halaman bisa berbeda dari aslinya, dan teks hasil tidak dapat dipilih. Format .doc lama tidak didukung." },
+    bantuan: "Pilih dokumen Word .docx. Konversi berjalan di browser dan mempertahankan tata letak dokumen sebisa mungkin: ukuran dan margin halaman, font, perataan, jarak, daftar, tabel, gambar, header, dan footer. Hasilnya ditampilkan sebagai pratinjau dulu, periksa sebelum mengunduh. Teks pada PDF hasil tidak dapat dipilih. Format .doc lama tidak didukung." },
   { id: "info", ikon: "ℹ️", judul: "Info PDF", ket: "Jumlah halaman, ukuran, dan metadata berkas.", multi: false,
     terima: ".pdf,application/pdf", jalan: alatInfo,
     bantuan: "Pilih satu PDF untuk melihat jumlah halaman, ukuran berkas, metadata, dan ukuran halaman pertama." },
   { id: "compress", ikon: "🗜️", judul: "Kompres PDF", ket: "Perkecil ukuran PDF dan lihat hasilnya jujur.", multi: false,
     terima: ".pdf,application/pdf", jalan: alatKompres,
-    bantuan: "PDF ditulis ulang dengan kompresi. Ukuran sebelum dan sesudah ditampilkan apa adanya, dan unduhan yang diberikan selalu yang terkecil." },
+    bantuan: "PDF ditulis ulang dengan kompresi. Ukuran sebelum dan sesudah ditampilkan apa adanya di dekat pratinjau hasil, dan unduhan yang diberikan selalu yang terkecil." },
   { id: "watermark", ikon: "💧", judul: "Watermark Teks", ket: "Cap teks diagonal transparan di semua halaman.", multi: false,
     terima: ".pdf,application/pdf", jalan: alatWatermark,
-    bantuan: "Teks bebas seperti DRAFT, RAHASIA, atau nama Anda, dicap diagonal di tengah setiap halaman.",
+    bantuan: "Teks bebas seperti DRAFT, RAHASIA, atau nama Anda, dicap diagonal di tengah setiap halaman. Hasilnya ditampilkan sebagai pratinjau dulu sebelum diunduh.",
     ekstra: `<label class="baris" for="f-teks">Teks watermark</label>
       <input type="text" id="f-teks" name="teks" placeholder="Contoh: DRAFT" maxlength="60">` },
 ];
@@ -1147,9 +1377,12 @@ async function proses() {
   try {
     const data = await alatAktif.jalan(berkasTerpilih, opsi);
     hasil.className = "hasil sukses";
-    let isi = "<div></div>";
-    hasil.innerHTML = isi;
-    hasil.firstChild.textContent = data.message;
+    hasil.innerHTML = "";
+    if (data.message) {
+      const pesan = document.createElement("div");
+      pesan.textContent = data.message;
+      hasil.appendChild(pesan);
+    }
     if (data.info) {
       const i = data.info;
       const tabel = document.createElement("table");

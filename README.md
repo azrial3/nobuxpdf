@@ -26,13 +26,22 @@ tanpa backend dan tanpa langkah build.
    atau pengaturan diganti.
 5. **PDF ke PNG**, semua atau rentang halaman, 100 sampai 300 DPI. Satu
    halaman hasil langsung berupa berkas PNG, banyak halaman berupa zip
-   berisi PNG per halaman berurutan. Hasilnya juga ditampilkan sebagai
-   pratinjau sebelum diunduh.
-6. **Word ke PDF** dari dokumen .docx, dikonversi di browser.
+   berisi PNG per halaman berurutan.
+6. **Word ke PDF** dari dokumen .docx, dirender di browser mendekati tampilan
+   Word: ukuran dan margin halaman, font, perataan, jarak baris dan paragraf,
+   judul, daftar, tabel, gambar, header, footer, dan catatan kaki
+   dipertahankan sebisa mungkin. Ukuran halaman PDF mengikuti dokumen.
 7. **Info PDF**, jumlah halaman, ukuran, metadata, ukuran halaman pertama.
 8. **Kompres PDF** dasar dengan laporan ukuran jujur, unduhan selalu yang
    terkecil.
 9. **Watermark teks** diagonal transparan di semua halaman.
+
+Semua alat yang hasilnya layak dinilai visual menampilkan pratinjau halaman
+hasil sebelum diunduh: gabung, pisah, putar, gambar ke PDF, PDF ke PNG, Word
+ke PDF, kompres, dan watermark. Pratinjau bisa diketuk untuk melihat lebih
+besar, tombol unduh ada di bawahnya, dan pratinjau lama hilang otomatis bila
+berkas atau pengaturan diganti. Info PDF hasilnya teks sehingga tanpa
+pratinjau gambar.
 
 Semua alat mendukung seret dan letakkan berkas, dan tampilan responsif untuk
 ponsel.
@@ -48,11 +57,14 @@ saat halaman dibuka.
 
 Versi ini tidak setara dengan versi backend lokal NobuXPDF. Perbedaan jujurnya:
 
-- **Word ke PDF** memakai Mammoth dan html2canvas di browser. Tata letak
-  disederhanakan: font, spasi, dan pemotongan halaman bisa berbeda dari
-  aslinya, dan teks pada PDF hasil tidak dapat dipilih karena dirender sebagai
-  gambar. Format .doc lama tidak didukung, gunakan .docx. Versi backend memakai
-  LibreOffice dan hasilnya jauh lebih setia.
+- **Word ke PDF** memakai docx-preview dan html2canvas di browser. Tata letak
+  dipertahankan mendekati tampilan Word, tetapi tidak identik seratus persen:
+  font yang tidak tersedia di perangkat diganti font terdekat, pemotongan
+  halaman mengikuti penanda halaman dokumen dan bisa berbeda dari Word untuk
+  dokumen tanpa penanda, dan unsur rumit seperti kotak teks melayang atau
+  SmartArt bisa bergeser. Teks pada PDF hasil tidak dapat dipilih karena
+  halaman dirender sebagai gambar. Format .doc lama tidak didukung, gunakan
+  .docx. Versi backend memakai LibreOffice dan hasilnya lebih setia.
 - **Mode scan** mendeteksi dokumen yang lebih terang dari latarnya. Dokumen di
   atas latar terang atau foto yang sangat miring bisa gagal terdeteksi; dalam
   hal itu gambar utuh dipenuhi ke halaman, kontras dan ketajaman tulisan tetap
@@ -99,8 +111,9 @@ Dimuat dari CDN jsDelivr dengan versi terkunci:
 | pdf-lib | 1.17.1 | MIT | Membuat dan mengubah PDF |
 | JSZip | 3.10.1 | MIT atau GPLv3 | Membuat berkas zip hasil |
 | PDF.js (pdfjs-dist) | 3.11.174 | Apache 2.0 | Merender PDF menjadi PNG |
-| Mammoth | 1.8.0 | BSD 2-Clause | Membaca dokumen .docx menjadi HTML |
+| docx-preview | 0.3.7 | Apache 2.0 | Merender dokumen .docx mendekati tampilan Word |
 | html2canvas | 1.4.1 | MIT | Merender HTML dokumen Word menjadi gambar halaman |
+| Fontsource (Tinos, Arimo, Carlito, Caladea, Gelasio, Cousine) | 5.1.0 | Apache 2.0 | Font metrik setara Times New Roman, Arial, Calibri, Cambria, Georgia, dan Courier New untuk Word ke PDF |
 
 Tanda monogram N NobuXPDF pada `assets/logo-nobuxpdf.svg` adalah buatan
 sendiri untuk proyek ini.
