@@ -21,10 +21,13 @@ tanpa backend dan tanpa langkah build.
    seperti scan komputer, pilihan warna atau hitam putih,
    memenuhi halaman A4 dari tepi ke tepi. Bila tepi dokumen tidak terdeteksi
    dengan yakin, gambar utuh dipenuhi ke halaman tanpa diluruskan dan
-   pengguna diberi tahu apa adanya.
+   pengguna diberi tahu apa adanya. Hasil tiap halaman ditampilkan sebagai
+   pratinjau sebelum diunduh, dan pratinjau lama hilang otomatis bila berkas
+   atau pengaturan diganti.
 5. **PDF ke PNG**, semua atau rentang halaman, 100 sampai 300 DPI. Satu
    halaman hasil langsung berupa berkas PNG, banyak halaman berupa zip
-   berisi PNG per halaman berurutan.
+   berisi PNG per halaman berurutan. Hasilnya juga ditampilkan sebagai
+   pratinjau sebelum diunduh.
 6. **Word ke PDF** dari dokumen .docx, dikonversi di browser.
 7. **Info PDF**, jumlah halaman, ukuran, metadata, ukuran halaman pertama.
 8. **Kompres PDF** dasar dengan laporan ukuran jujur, unduhan selalu yang

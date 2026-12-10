@@ -249,11 +249,15 @@ async function alatPdfKePng(berkas, opsi) {
   }
   /* Satu halaman hasil langsung berupa berkas PNG, tanpa zip. Ini berlaku
      juga bila rentang memilih satu halaman dari PDF banyak halaman. */
+  const pratinjau = hasilPng.map((hasil, i) => ({
+    label: "Halaman " + (indeks[i] + 1), blob: hasil.blob,
+  }));
   if (hasilPng.length === 1) {
     return {
       blob: hasilPng[0].blob,
       filename: hasilPng[0].nama,
       message: "1 halaman dirender menjadi PNG " + dpi + " DPI.",
+      pratinjau,
     };
   }
   const zip = new JSZip();
@@ -262,6 +266,7 @@ async function alatPdfKePng(berkas, opsi) {
     blob: await zip.generateAsync({ type: "blob" }),
     filename: namaDasar(berkas[0].name) + "-png.zip",
     message: indeks.length + " halaman dirender menjadi PNG " + dpi + " DPI di dalam zip.",
+    pratinjau,
   };
 }
 
@@ -808,10 +813,63 @@ async function kanvasKeJpegByte(kanvas, mutu) {
   return new Uint8Array(await blob.arrayBuffer());
 }
 
+/* Buang sisa pita gelap di tepi hasil warp. Quad deteksi kadang sedikit
+   keluar dari kertas sehingga latar gelap terbawa sebagai garis hitam tipis
+   di satu atau beberapa tepi, dan dokumen tampak tidak memenuhi halaman.
+   Baris atau kolom tepi yang sebagian besar gelap dipangkas, lalu sisanya
+   direntangkan kembali memenuhi kanvas A4 yang sama. Pangkasan dibatasi
+   4 persen per sisi supaya isi dokumen tidak pernah ikut terpotong. */
+function rapikanTepiScan(kanvas) {
+  const w = kanvas.width, h = kanvas.height;
+  const data = kanvas.getContext("2d").getImageData(0, 0, w, h).data;
+  const gelapBaris = (y) => {
+    let n = 0;
+    for (let x = 0; x < w; x += 2) {
+      const i = (y * w + x) * 4;
+      if (0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2] < 110) n++;
+    }
+    return n / Math.ceil(w / 2);
+  };
+  const gelapKolom = (x) => {
+    let n = 0;
+    for (let y = 0; y < h; y += 2) {
+      const i = (y * w + x) * 4;
+      if (0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2] < 110) n++;
+    }
+    return n / Math.ceil(h / 2);
+  };
+  const maksY = Math.round(h * 0.04), maksX = Math.round(w * 0.04);
+  let atas = 0, bawah = 0, kiri = 0, kanan = 0;
+  while (atas < maksY && gelapBaris(atas) > 0.35) atas++;
+  while (bawah < maksY && gelapBaris(h - 1 - bawah) > 0.35) bawah++;
+  while (kiri < maksX && gelapKolom(kiri) > 0.35) kiri++;
+  while (kanan < maksX && gelapKolom(w - 1 - kanan) > 0.35) kanan++;
+  if (!atas && !bawah && !kiri && !kanan) return kanvas;
+  const keluar = document.createElement("canvas");
+  keluar.width = w; keluar.height = h;
+  keluar.getContext("2d").drawImage(kanvas,
+    kiri, atas, w - kiri - kanan, h - atas - bawah, 0, 0, w, h);
+  return keluar;
+}
+
+/* Pratinjau hasil untuk ditampilkan sebelum unduh: salinan kecil yang
+   cukup tajam untuk menilai keterbacaan di ponsel. */
+async function buatPratinjau(kanvas, label) {
+  const skala = Math.min(1, 900 / Math.max(kanvas.width, kanvas.height));
+  const kecil = document.createElement("canvas");
+  kecil.width = Math.max(1, Math.round(kanvas.width * skala));
+  kecil.height = Math.max(1, Math.round(kanvas.height * skala));
+  kecil.getContext("2d").drawImage(kanvas, 0, 0, kecil.width, kecil.height);
+  const blob = await new Promise((selesai) => kecil.toBlob(selesai, "image/jpeg", 0.88));
+  return { label, blob };
+}
+
 async function alatGambar(berkas, opsi) {
   const doc = await PDFLib.PDFDocument.create();
   let diluruskan = 0, tidakTerdeteksi = 0;
-  for (const f of berkas) {
+  const pratinjau = [];
+  for (let indeksBerkas = 0; indeksBerkas < berkas.length; indeksBerkas++) {
+    const f = berkas[indeksBerkas];
     const img = await muatGambar(f);
     if (opsi.mode === "scan") {
       let kanvas = gambarKeKanvas(img, 3000);
@@ -819,12 +877,14 @@ async function alatGambar(berkas, opsi) {
       const lurus = deteksi ? luruskanPerspektif(kanvas, deteksi) : null;
       if (lurus) { kanvas = lurus; diluruskan++; }
       else { kanvas = potongKeA4(kanvas); tidakTerdeteksi++; }
-      kanvas = bersihkanScan(kanvas, opsi.warna === "hitamputih");
+      kanvas = rapikanTepiScan(bersihkanScan(kanvas, opsi.warna === "hitamputih"));
+      pratinjau.push(await buatPratinjau(kanvas, "Halaman " + (indeksBerkas + 1)));
       const tertanam = await doc.embedJpg(await kanvasKeJpegByte(kanvas, 0.95));
       const halaman = doc.addPage([A4.lebar, A4.tinggi]);
       /* Tanpa margin: hasil scan memenuhi halaman dari tepi ke tepi. */
       halaman.drawImage(tertanam, { x: 0, y: 0, width: A4.lebar, height: A4.tinggi });
     } else {
+      pratinjau.push(await buatPratinjau(gambarKeKanvas(img, 900), "Halaman " + (indeksBerkas + 1)));
       const tertanam = (/\.png$/i.test(f.name) || f.type === "image/png")
         ? await doc.embedPng(await f.arrayBuffer())
         : await doc.embedJpg(await f.arrayBuffer());
@@ -848,7 +908,7 @@ async function alatGambar(berkas, opsi) {
       message += " " + tidakTerdeteksi + " gambar tepinya tidak terdeteksi dengan yakin, jadi tidak diluruskan; gambar utuh dipenuhi ke halaman dan kontrasnya ditingkatkan.";
     }
   }
-  return { blob: blobPdf(await doc.save()), filename: "gambar-nobuxpdf.pdf", message };
+  return { blob: blobPdf(await doc.save()), filename: "gambar-nobuxpdf.pdf", message, pratinjau };
 }
 
 /* ---------- Word ke PDF ---------- */
@@ -939,7 +999,7 @@ const ALAT = [
       <input type="text" id="f-rentang" name="rentang" placeholder="Contoh: 2,4-6">` },
   { id: "images", ikon: "🖼️", judul: "Gambar ke PDF", ket: "JPG atau PNG menjadi PDF, langsung atau seperti hasil scan.", multi: true,
     terima: ".jpg,.jpeg,.png,image/jpeg,image/png", jalan: alatGambar,
-    bantuan: "Mode Langsung mempertahankan kualitas asli gambar dan halaman mengikuti rasio gambar, tanpa margin. Mode Seperti hasil scan mendeteksi tepi dokumen, meluruskannya, dan memenuhinya ke halaman A4 dari tepi ke tepi seperti scan komputer. Bila tepi tidak terdeteksi dengan yakin, gambar tidak diluruskan dan Anda diberi tahu apa adanya.",
+    bantuan: "Mode Langsung mempertahankan kualitas asli gambar dan halaman mengikuti rasio gambar, tanpa margin. Mode Seperti hasil scan mendeteksi tepi dokumen, meluruskannya, dan memenuhinya ke halaman A4 dari tepi ke tepi seperti scan komputer. Bila tepi tidak terdeteksi dengan yakin, gambar tidak diluruskan dan Anda diberi tahu apa adanya. Hasilnya ditampilkan sebagai pratinjau dulu, periksa keterbacaannya sebelum mengunduh.",
     ekstra: `<label class="baris">Mode</label>
       <div class="pilihan">
         <label><input type="radio" name="mode" value="langsung" checked> Langsung<small>Gambar dimasukkan apa adanya tanpa margin, halaman mengikuti rasio gambar, kualitas asli dipertahankan.</small></label>
@@ -978,6 +1038,18 @@ const panel = document.getElementById("panel");
 let alatAktif = null;
 let berkasTerpilih = [];
 let urlUnduhan = null;
+let urlPratinjau = [];
+
+/* Hapus hasil dan pratinjau lama. Dipanggil setiap kali berkas atau
+   pengaturan berubah, supaya pengguna tidak mengunduh hasil lama yang
+   tidak lagi sesuai dengan pilihan terbarunya. */
+function bersihkanHasil() {
+  const hasil = document.getElementById("hasil");
+  if (hasil) { hasil.className = "hasil"; hasil.innerHTML = ""; }
+  if (urlUnduhan) { URL.revokeObjectURL(urlUnduhan); urlUnduhan = null; }
+  urlPratinjau.forEach((u) => URL.revokeObjectURL(u));
+  urlPratinjau = [];
+}
 
 const hilang = pustakaHilang();
 if (hilang.length) {
@@ -996,6 +1068,7 @@ ALAT.forEach((a) => {
 });
 
 function bukaAlat(a) {
+  bersihkanHasil();
   alatAktif = a; berkasTerpilih = [];
   document.querySelectorAll(".kartu").forEach((k) => k.classList.remove("aktif"));
   document.getElementById("kartu-" + a.id).classList.add("aktif");
@@ -1019,6 +1092,11 @@ function bukaAlat(a) {
   ["dragover", "dragenter"].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add("seret"); }));
   ["dragleave", "drop"].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.remove("seret"); }));
   drop.addEventListener("drop", (e) => tambahBerkas([...e.dataTransfer.files]));
+  panel.querySelectorAll("input[name], select[name]").forEach((el) => {
+    if (el.type === "file") return;
+    el.addEventListener("change", bersihkanHasil);
+    el.addEventListener("input", bersihkanHasil);
+  });
   document.getElementById("tombol-proses").onclick = proses;
 }
 
@@ -1029,6 +1107,7 @@ function tambahBerkas(baru) {
 }
 
 function gambarDaftar() {
+  bersihkanHasil();
   const ul = document.getElementById("daftar");
   ul.innerHTML = "";
   berkasTerpilih.forEach((f, i) => {
@@ -1084,6 +1163,25 @@ async function proses() {
         tr.append(tdK, tdV); tabel.appendChild(tr);
       });
       hasil.appendChild(tabel);
+    }
+    if (data.pratinjau && data.pratinjau.length) {
+      const wadah = document.createElement("div");
+      wadah.className = "pratinjau";
+      data.pratinjau.forEach((p) => {
+        const figur = document.createElement("figure");
+        const img = document.createElement("img");
+        const url = URL.createObjectURL(p.blob);
+        urlPratinjau.push(url);
+        img.src = url;
+        img.alt = "Pratinjau " + p.label;
+        img.title = "Ketuk untuk memperbesar atau memperkecil";
+        img.onclick = () => img.classList.toggle("perbesar");
+        const keterangan = document.createElement("figcaption");
+        keterangan.textContent = p.label + ". Ketuk gambar untuk melihat lebih besar.";
+        figur.append(img, keterangan);
+        wadah.appendChild(figur);
+      });
+      hasil.appendChild(wadah);
     }
     if (data.blob) {
       if (urlUnduhan) URL.revokeObjectURL(urlUnduhan);

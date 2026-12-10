@@ -48,6 +48,11 @@
   .hasil.sukses{display:block;background:var(--mint-lembut);border:1px solid #bfe6cc}
   .hasil.gagal{display:block;background:#fdecea;border:1px solid #f3c2bf;color:var(--merah)}
   .hasil a.unduh{display:inline-block;margin-top:10px;background:var(--hijau);color:#fff;text-decoration:none;padding:10px 18px;border-radius:10px;font-weight:700}
+  .pratinjau{margin:14px 0 4px}
+  .pratinjau figure{margin:0 0 14px}
+  .pratinjau img{display:block;width:100%;max-height:72vh;object-fit:contain;background:#fff;border:1px solid var(--garis);border-radius:10px;cursor:zoom-in}
+  .pratinjau img.perbesar{max-height:none;cursor:zoom-out}
+  .pratinjau figcaption{margin-top:6px;color:var(--abu);font-size:13px;text-align:center}
   .hasil table{border-collapse:collapse;margin-top:8px}
   .hasil td{padding:3px 14px 3px 0;vertical-align:top}
   .hasil td:first-child{color:var(--abu)}
@@ -75,6 +80,7 @@
 <script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/legacy/build/pdf.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/mammoth@1.8.0/mammoth.browser.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js"></script>
-<script src="app.js"></script>
+<!-- Naikkan nomor versi setiap rilis supaya browser tidak memakai app.js lama dari cache. -->
+<script src="app.js?v=20261210-3"></script>
 </body>
 </html>
