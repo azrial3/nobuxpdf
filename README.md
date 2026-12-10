@@ -15,10 +15,10 @@ tanpa backend dan tanpa langkah build.
 4. **Gambar ke PDF** dua mode, keduanya tanpa margin: Langsung mempertahankan
    kualitas asli dan halaman mengikuti rasio gambar. Seperti hasil scan
    mendeteksi tepi dokumen dari komponen terang terbesarnya, meluruskan
-   perspektif, lalu peningkatan dokumen agresif: latar kertas diputihkan,
-   tulisan pensil atau tinta yang pudar digelapkan, ditajamkan, dan
-   disambung goresannya, garis buku ditekan memudar, supaya terbaca jelas
-   seperti scan komputer, pilihan warna atau hitam putih,
+   perspektif, lalu perataan pencahayaan berskala besar: latar kertas
+   menjadi putih rata, bayangan dan gradasi hilang, huruf tetap ramping
+   dan tajam seperti hasil alat scanner. Hitam putih memakai ambang
+   adaptif lokal, warna mempertahankan rona stempel dan logo,
    memenuhi halaman A4 dari tepi ke tepi. Bila tepi dokumen tidak terdeteksi
    dengan yakin, gambar utuh dipenuhi ke halaman tanpa diluruskan dan
    pengguna diberi tahu apa adanya. Hasil tiap halaman ditampilkan sebagai
@@ -34,7 +34,10 @@ tanpa backend dan tanpa langkah build.
 7. **Info PDF**, jumlah halaman, ukuran, metadata, ukuran halaman pertama.
 8. **Kompres PDF** dasar dengan laporan ukuran jujur, unduhan selalu yang
    terkecil.
-9. **Watermark teks** diagonal transparan di semua halaman.
+9. **Watermark** teks diagonal atau gambar logo transparan di semua
+   halaman, dengan pengaturan kekuatan tanda air, ukuran gambar relatif
+   terhadap halaman, dan penempatan tengah atau berulang memenuhi
+   halaman.
 
 Semua alat yang hasilnya layak dinilai visual menampilkan pratinjau halaman
 hasil sebelum diunduh: gabung, pisah, putar, gambar ke PDF, PDF ke PNG, Word

@@ -211,24 +211,67 @@ async function alatKompres(berkas) {
 }
 
 async function alatWatermark(berkas, opsi) {
-  const teks = (opsi.teks || "").trim();
-  if (!teks) throw galat("Isi teks watermark terlebih dahulu, contoh DRAFT.");
   const doc = await bacaPdf(berkas[0]);
-  const font = await doc.embedFont(PDFLib.StandardFonts.HelveticaBold);
-  for (const halaman of doc.getPages()) {
-    const { width, height } = halaman.getSize();
-    let ukuran = 72;
-    while (ukuran > 12 && font.widthOfTextAtSize(teks, ukuran) > width * 0.92) ukuran -= 4;
-    const lebarTeks = font.widthOfTextAtSize(teks, ukuran);
-    halaman.drawText(teks, {
-      x: width / 2 - (lebarTeks / 2) * Math.cos(Math.PI / 4),
-      y: height / 2 - (lebarTeks / 2) * Math.sin(Math.PI / 4),
-      size: ukuran,
-      font,
-      color: PDFLib.rgb(0.07, 0.36, 0.2),
-      opacity: 0.18,
-      rotate: PDFLib.degrees(45),
-    });
+  const transparansi = Math.max(0.03, Math.min(0.9,
+    (parseInt(opsi.transparansi, 10) || 25) / 100));
+  if (opsi.jenis === "gambar") {
+    const berkasGambar = opsi.gambarWatermark;
+    if (!berkasGambar) {
+      throw galat("Pilih gambar watermark terlebih dahulu, PNG atau JPG.");
+    }
+    let tertanam;
+    try {
+      tertanam = (/\.png$/i.test(berkasGambar.name) || berkasGambar.type === "image/png")
+        ? await doc.embedPng(await berkasGambar.arrayBuffer())
+        : await doc.embedJpg(await berkasGambar.arrayBuffer());
+    } catch (e) {
+      throw galat("Gambar watermark tidak dapat dibaca. Gunakan PNG atau JPG yang valid.");
+    }
+    const persenUkuran = Math.max(5, Math.min(95,
+      parseInt(opsi.ukuranGambar, 10) || 50)) / 100;
+    for (const halaman of doc.getPages()) {
+      const { width, height } = halaman.getSize();
+      const lebar = width * persenUkuran;
+      const tinggi = lebar * tertanam.height / tertanam.width;
+      if (opsi.penempatan === "berulang") {
+        /* Ubin berulang memenuhi halaman dengan jarak napas antar gambar,
+           baris berselang digeser separuh langkah supaya tidak kaku. */
+        const langkahX = lebar * 1.45, langkahY = tinggi * 1.45;
+        let baris = 0;
+        for (let y = -tinggi / 2; y < height; y += langkahY, baris++) {
+          const geser = baris % 2 ? langkahX / 2 : 0;
+          for (let x = -lebar / 2 + geser - langkahX; x < width; x += langkahX) {
+            halaman.drawImage(tertanam, {
+              x, y, width: lebar, height: tinggi, opacity: transparansi,
+            });
+          }
+        }
+      } else {
+        halaman.drawImage(tertanam, {
+          x: (width - lebar) / 2, y: (height - tinggi) / 2,
+          width: lebar, height: tinggi, opacity: transparansi,
+        });
+      }
+    }
+  } else {
+    const teks = (opsi.teks || "").trim();
+    if (!teks) throw galat("Isi teks watermark terlebih dahulu, contoh DRAFT.");
+    const font = await doc.embedFont(PDFLib.StandardFonts.HelveticaBold);
+    for (const halaman of doc.getPages()) {
+      const { width, height } = halaman.getSize();
+      let ukuran = 72;
+      while (ukuran > 12 && font.widthOfTextAtSize(teks, ukuran) > width * 0.92) ukuran -= 4;
+      const lebarTeks = font.widthOfTextAtSize(teks, ukuran);
+      halaman.drawText(teks, {
+        x: width / 2 - (lebarTeks / 2) * Math.cos(Math.PI / 4),
+        y: height / 2 - (lebarTeks / 2) * Math.sin(Math.PI / 4),
+        size: ukuran,
+        font,
+        color: PDFLib.rgb(0.07, 0.36, 0.2),
+        opacity: transparansi,
+        rotate: PDFLib.degrees(45),
+      });
+    }
   }
   const byte = await doc.save();
   return {
@@ -632,70 +675,46 @@ function potongKeA4(kanvas) {
   return keluar;
 }
 
-/* Peningkatan dokumen agresif ala aplikasi pemindai yang bagus. Keluhan
-   nyata: tulisan pensil tipis masih pudar dan putus putus sesudah
-   normalisasi latar biasa. Rangkaian barunya:
-   1. Penajaman unsharp kuat untuk memperdalam inti goresan.
-   2. Latar kertas diestimasi per sel kisi dari persentil 90 kecerahan,
-      lalu diinterpolasi halus. Estimasi ini tidak ikut turun di sekitar
-      tulisan seperti blur besar, jadi pembagian terhadap latar bersih.
-   3. Kurva tinta: kecerahan ternormalisasi diubah menjadi kekuatan tinta.
-      Garis buku yang hanya sedikit lebih gelap dari kertas ditekan mendekati
-      putih, sedangkan goresan pensil pudar ditarik menjadi gelap tegas.
-   4. Kekuatan tinta didilasi satu piksel secara terkendali supaya goresan
-      yang putus menyambung dan tampak sedikit lebih tebal, tanpa meleber.
-   Mode warna mempertahankan rona asli lewat penskalaan saluran warna,
-   mode hitam putih memakai ambang pada kekuatan tinta yang sama. */
+/* Peningkatan scan konservatif ala alat scanner, ditulis ulang sesudah
+   uji foto asli Azrial menunjukkan huruf cetak menebal menyatu menjadi
+   gumpalan. Akar kegagalan lama: kurva tinta agresif, unsharp kuat, dan
+   dilasi penebalan goresan yang dikalibrasi dari gambar terdegradasi,
+   lalu diterapkan ke foto sungguhan yang goresannya sudah tebal.
+   Hasil alat scanner bersih karena pencahayaan rata dan ambang tepat,
+   bukan karena huruf ditebalkan. Rangkaian baru:
+   1. Redam derau sangat ringan hanya di area rata, tepi dipertahankan.
+   2. Latar kertas diestimasi berskala besar per sel kisi persentil 90,
+      dihaluskan, lalu kecerahan dibagi latar itu. Bayangan dan gradasi
+      cahaya hilang tanpa mengubah ketebalan huruf.
+   3. Hitam putih: ambang adaptif lokal Sauvola berskala besar pada
+      kecerahan ternormalisasi, dengan tepi lunak selebar kecil supaya
+      huruf ramping dan bersih, stempel tetap terbaca, dan pensil pudar
+      tetap muncul. Tanpa dilasi, tanpa kurva penggemuk.
+   4. Warna: saluran dinormalisasi terhadap latar, latar didorong lembut
+      ke putih rata, kejenuhan dikuatkan sedikit hanya pada piksel
+      berwarna. Tanpa unsharp dan tanpa dilasi, jadi tidak ada noda
+      abu-abu atau halo di sekitar huruf. */
 function bersihkanScan(kanvas, hitamPutih) {
   const w = kanvas.width, h = kanvas.height;
   const ctx = kanvas.getContext("2d");
   const gambar = ctx.getImageData(0, 0, w, h);
   const data = gambar.data;
-  const abu = new Float32Array(w * h);
+  let abu = new Float32Array(w * h);
   for (let i = 0; i < w * h; i++) {
     abu[i] = 0.299 * data[i * 4] + 0.587 * data[i * 4 + 1] + 0.114 * data[i * 4 + 2];
   }
-  /* 0. Redam derau dan tekstur kertas di area rata: piksel yang dekat
-     dengan rata-rata tetangganya diganti rata-rata itu, tepi tulisan yang
-     jauh dari rata-rata dipertahankan. Tanpa ini tekstur kertas kusut
-     berubah menjadi bintik abu-abu sesudah kurva tinta. */
-  const rataTetangga = blurKotak(abu, w, h, 2);
+  /* 1. Redam derau area rata: piksel dekat rata-rata tetangga radius 1
+     dicampur separuh ke rata-rata itu, tepi huruf tidak disentuh. */
+  const rataTetangga = blurKotak(abu, w, h, 1);
   for (let i = 0; i < w * h; i++) {
-    if (Math.abs(abu[i] - rataTetangga[i]) < 20) abu[i] = rataTetangga[i];
-  }
-  /* Ukur kegelapan goresan sumber untuk menentukan kekuatan penegasan.
-     Dokumen cetak goresannya sudah gelap dan tebal, rata-rata kecerahan
-     ternormalisasi piksel tintanya rendah, jadi cukup diputihkan latarnya
-     tanpa penebalan agresif yang membuat huruf menyatu. Tulisan tangan
-     pensil yang pudar rata-ratanya jauh lebih tinggi dan tetap ditegaskan
-     penuh. kekuatan 0 berarti dokumen cetak, 1 berarti tulisan pudar. */
-  const histAbu = new Int32Array(256);
-  for (let i = 0; i < w * h; i++) histAbu[Math.max(0, Math.min(255, Math.round(abu[i])))]++;
-  let kumulatifAbu = 0, latarGlobal = 255;
-  for (let v = 0; v < 256; v++) {
-    kumulatifAbu += histAbu[v];
-    if (kumulatifAbu >= w * h * 0.9) { latarGlobal = Math.max(70, v); break; }
-  }
-  let jumlahTinta = 0, jumlahNormTinta = 0;
-  for (let i = 0; i < w * h; i++) {
-    const norm = abu[i] / latarGlobal;
-    if (norm < 0.85) { jumlahTinta++; jumlahNormTinta += norm; }
-  }
-  const rataNormTinta = jumlahTinta ? jumlahNormTinta / jumlahTinta : 0.3;
-  const kekuatan = Math.max(0, Math.min(1, (rataNormTinta - 0.3) / 0.25));
-  /* 1. Unsharp mask, kekuatannya mengikuti kebutuhan penegasan. */
-  const buram = blurKotak(abu, w, h, 2);
-  for (let i = 0; i < w * h; i++) {
-    const delta = (abu[i] - buram[i]) * (0.55 + 0.7 * kekuatan);
-    for (let c = 0; c < 3; c++) {
-      data[i * 4 + c] = Math.max(0, Math.min(255, Math.round(data[i * 4 + c] + delta)));
+    if (Math.abs(abu[i] - rataTetangga[i]) < 14) {
+      abu[i] = 0.5 * abu[i] + 0.5 * rataTetangga[i];
     }
-    abu[i] = Math.max(0, Math.min(255, abu[i] + delta));
   }
-  /* 2. Estimasi latar per sel kisi, persentil 90 kecerahan tiap sel. */
-  const sel = Math.max(48, Math.round(Math.min(w, h) / 28));
+  /* 2. Estimasi latar berskala besar: sel kisi persentil 90. */
+  const sel = Math.max(90, Math.round(Math.min(w, h) / 12));
   const gw = Math.ceil(w / sel), gh = Math.ceil(h / sel);
-  const kisi = new Float32Array(gw * gh);
+  let kisi = new Float32Array(gw * gh);
   const histogram = new Int32Array(256);
   for (let gy = 0; gy < gh; gy++) {
     for (let gx = 0; gx < gw; gx++) {
@@ -703,7 +722,9 @@ function bersihkanScan(kanvas, hitamPutih) {
       const xAwal = gx * sel, yAwal = gy * sel;
       const xAkhir = Math.min(w, xAwal + sel), yAkhir = Math.min(h, yAwal + sel);
       for (let y = yAwal; y < yAkhir; y++) {
-        for (let x = xAwal; x < xAkhir; x++) histogram[Math.round(abu[y * w + x])]++;
+        for (let x = xAwal; x < xAkhir; x++) {
+          histogram[Math.max(0, Math.min(255, Math.round(abu[y * w + x])))]++;
+        }
       }
       const target = (xAkhir - xAwal) * (yAkhir - yAwal) * 0.9;
       let kumulatif = 0, nilai = 255;
@@ -714,21 +735,37 @@ function bersihkanScan(kanvas, hitamPutih) {
       kisi[gy * gw + gx] = Math.max(70, nilai);
     }
   }
-  /* Pemetaan interpolasi latar per kolom dan baris, dihitung sekali. */
+  /* Haluskan kisi dua putaran 3x3 supaya latar tidak berpola kotak. */
+  for (let putaran = 0; putaran < 2; putaran++) {
+    const lama = kisi;
+    kisi = new Float32Array(gw * gh);
+    for (let gy = 0; gy < gh; gy++) {
+      for (let gx = 0; gx < gw; gx++) {
+        let jumlah = 0;
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            const yy = Math.max(0, Math.min(gh - 1, gy + dy));
+            const xx = Math.max(0, Math.min(gw - 1, gx + dx));
+            jumlah += lama[yy * gw + xx];
+          }
+        }
+        kisi[gy * gw + gx] = jumlah / 9;
+      }
+    }
+  }
   const petaX = [], petaY = [];
   for (let x = 0; x < w; x++) {
-    const posisi = (x + 0.5) / sel - 0.5;
-    const x0 = Math.max(0, Math.min(gw - 1, Math.floor(posisi)));
-    petaX.push([x0, Math.min(gw - 1, x0 + 1), Math.max(0, Math.min(1, posisi - Math.floor(posisi)))]);
+    const posisi = Math.max(0, Math.min(gw - 1, (x + 0.5) / sel - 0.5));
+    const x0 = Math.floor(posisi);
+    petaX.push([x0, Math.min(gw - 1, x0 + 1), posisi - x0]);
   }
   for (let y = 0; y < h; y++) {
-    const posisi = (y + 0.5) / sel - 0.5;
-    const y0 = Math.max(0, Math.min(gh - 1, Math.floor(posisi)));
-    petaY.push([y0, Math.min(gh - 1, y0 + 1), Math.max(0, Math.min(1, posisi - Math.floor(posisi)))]);
+    const posisi = Math.max(0, Math.min(gh - 1, (y + 0.5) / sel - 0.5));
+    const y0 = Math.floor(posisi);
+    petaY.push([y0, Math.min(gh - 1, y0 + 1), posisi - y0]);
   }
-  /* 3. Kurva tinta dari kecerahan ternormalisasi terhadap latar. */
-  const tinta = new Float32Array(w * h);
   const latarPiksel = new Float32Array(w * h);
+  const norm = new Float32Array(w * h);
   for (let y = 0; y < h; y++) {
     const [gy0, gy1, fy] = petaY[y];
     for (let x = 0; x < w; x++) {
@@ -738,116 +775,54 @@ function bersihkanScan(kanvas, hitamPutih) {
         (kisi[gy1 * gw + gx0] * (1 - fx) + kisi[gy1 * gw + gx1] * fx) * fy;
       const i = y * w + x;
       latarPiksel[i] = latar;
-      const ternormalisasi = abu[i] / latar;
-      /* Zona mati kecil membuang sisa tekstur kertas yang sangat tipis. */
-      const t = Math.max(0, Math.min(1, ((0.96 - ternormalisasi) / 0.34 - 0.07) / 0.93));
-      tinta[i] = Math.pow(t, 0.9);
+      norm[i] = abu[i] / Math.max(1, latar);
     }
   }
-  /* Garis buku adalah goresan mendatar yang sangat panjang dan tipis,
-     sedangkan tulisan tangan jarang membentuk garis mendatar sepanjang itu.
-     Piksel tinta yang termasuk rentetan mendatar panjang dan tidak punya
-     goresan tegak yang melintasinya ditekan memudar, tulisan yang duduk
-     di atas garis tetap dipertahankan oleh goresan tegaknya. */
-  const rentangMinimum = Math.round(w * 0.012);
-  const jarakTegak = Math.max(10, Math.round(h * 0.0045));
-  for (let y = 0; y < h; y++) {
-    let awalRentang = -1;
-    for (let x = 0; x <= w; x++) {
-      const bertinta = x < w && tinta[y * w + x] > 0.3;
-      if (bertinta && awalRentang < 0) awalRentang = x;
-      if (!bertinta && awalRentang >= 0) {
-        if (x - awalRentang >= rentangMinimum) {
-          const yAtas = Math.max(0, y - jarakTegak), yBawah = Math.min(h - 1, y + jarakTegak);
-          for (let xx = awalRentang; xx < x; xx++) {
-            if (tinta[yAtas * w + xx] <= 0.3 && tinta[yBawah * w + xx] <= 0.3) {
-              tinta[y * w + xx] *= 0.3;
-            }
-          }
-        }
-        awalRentang = -1;
-      }
+  if (hitamPutih) {
+    /* 3. Ambang Sauvola berskala besar. Jendela sekitar seperempat belas
+       lebar halaman, jauh lebih besar dari huruf, jadi ambang mengikuti
+       pencahayaan setempat tanpa menggemukkan goresan. Konstanta
+       dikalibrasi pada foto dokumen asli dan foto sintetis realistis. */
+    const r = Math.max(25, Math.round(w / 28));
+    const rata = blurKotak(norm, w, h, r);
+    const normKuadrat = new Float32Array(w * h);
+    for (let i = 0; i < w * h; i++) normKuadrat[i] = norm[i] * norm[i];
+    const rataKuadrat = blurKotak(normKuadrat, w, h, r);
+    for (let i = 0; i < w * h; i++) {
+      const varians = Math.max(0, rataKuadrat[i] - rata[i] * rata[i]);
+      const simpangan = Math.sqrt(varians);
+      const ambang = rata[i] * (1 + 0.22 * (simpangan / 0.5 - 1)) - 0.035;
+      /* Tepi lunak selebar 0,07 menjaga anti-alias huruf tetap ramping. */
+      const nilai = Math.max(0, Math.min(1, (norm[i] - (ambang - 0.035)) / 0.07)) * 255;
+      data[i * 4] = data[i * 4 + 1] = data[i * 4 + 2] = Math.round(nilai);
+      data[i * 4 + 3] = 255;
     }
-  }
-  /* 4. Dilasi tinta satu piksel, terpisah mendatar lalu tegak, dilemahkan
-     supaya hanya menyambung dan menebalkan secukupnya. */
-  const tintaLebar = new Float32Array(w * h);
-  const sementara = new Float32Array(w * h);
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      const i = y * w + x;
-      sementara[i] = Math.max(tinta[i],
-        tinta[y * w + Math.max(0, x - 1)], tinta[y * w + Math.min(w - 1, x + 1)]);
-    }
-  }
-  const dilasiSatu = new Float32Array(w * h);
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      const i = y * w + x;
-      dilasiSatu[i] = Math.max(sementara[i],
-        sementara[Math.max(0, y - 1) * w + x], sementara[Math.min(h - 1, y + 1) * w + x]);
-    }
-  }
-  /* Cincin kedua lebih lemah: goresan tampak lebih tebal dan menyambung
-     tanpa menjadi gumpalan, terutama dari foto beresolusi terbatas. */
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      const i = y * w + x;
-      sementara[i] = Math.max(dilasiSatu[i],
-        dilasiSatu[y * w + Math.max(0, x - 1)], dilasiSatu[y * w + Math.min(w - 1, x + 1)]);
-    }
-  }
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      const i = y * w + x;
-      const melebarDua = Math.max(sementara[i],
-        sementara[Math.max(0, y - 1) * w + x], sementara[Math.min(h - 1, y + 1) * w + x]);
-      tintaLebar[i] = Math.max(tinta[i], dilasiSatu[i] * 0.9 * kekuatan, melebarDua * 0.5 * kekuatan);
-    }
-  }
-  for (let i = 0; i < w * h; i++) {
-    if (hitamPutih) {
-      /* Ambang hitam putih adaptif: dokumen cetak memakai ambang lebih
-         tinggi supaya huruf tidak menebal dan menyatu, tulisan pudar
-         memakai ambang rendah supaya goresan tipis tidak hilang. */
-      const nilai = tintaLebar[i] > 0.55 - 0.25 * kekuatan ? 0 : 255;
-      data[i * 4] = data[i * 4 + 1] = data[i * 4 + 2] = nilai;
-    } else if (Math.max(data[i * 4], data[i * 4 + 1], data[i * 4 + 2]) > 0 &&
-        (Math.max(data[i * 4], data[i * 4 + 1], data[i * 4 + 2]) -
-         Math.min(data[i * 4], data[i * 4 + 1], data[i * 4 + 2])) /
-        Math.max(data[i * 4], data[i * 4 + 1], data[i * 4 + 2]) > 0.55) {
-      /* Elemen berwarna jenuh seperti logo dipertahankan hidup: saluran
-         warna dinormalisasi terhadap latar kertas lalu kejenuhannya
-         dikuatkan, bukan dihitamkan atau diputihkan oleh kurva tinta. */
-      const acuan = Math.max(70, latarPiksel[i]);
-      let r = data[i * 4] / acuan * 255;
-      let g = data[i * 4 + 1] / acuan * 255;
-      let b = data[i * 4 + 2] / acuan * 255;
+  } else {
+    /* 4. Warna ternormalisasi latar, dorongan putih lembut, gamma sangat
+       ringan 1,10 supaya pensil pudar tetap terbaca tanpa menggemukkan
+       huruf cetak, kejenuhan ringan hanya untuk piksel berwarna. */
+    for (let i = 0; i < w * h; i++) {
+      const latar = Math.max(1, latarPiksel[i]);
+      let r = Math.min(255, data[i * 4] / latar * 255);
+      let g = Math.min(255, data[i * 4 + 1] / latar * 255);
+      let b = Math.min(255, data[i * 4 + 2] / latar * 255);
+      r = 255 * Math.pow(r / 255, 1.10);
+      g = 255 * Math.pow(g / 255, 1.10);
+      b = 255 * Math.pow(b / 255, 1.10);
+      let t = Math.max(0, Math.min(1, (norm[i] - 0.86) / 0.12));
+      t = t * t * (3 - 2 * t);
+      r = r * (1 - t) + 255 * t;
+      g = g * (1 - t) + 255 * t;
+      b = b * (1 - t) + 255 * t;
+      const maks = Math.max(r, g, b), min = Math.min(r, g, b);
+      const jenuh = maks > 0 ? (maks - min) / maks : 0;
+      const faktor = 1 + 0.18 * Math.max(0, Math.min(1, (jenuh - 0.18) / 0.4));
       const rataWarna = (r + g + b) / 3;
-      r = rataWarna + (r - rataWarna) * 1.25;
-      g = rataWarna + (g - rataWarna) * 1.25;
-      b = rataWarna + (b - rataWarna) * 1.25;
-      data[i * 4] = Math.round(Math.max(0, Math.min(255, r)));
-      data[i * 4 + 1] = Math.round(Math.max(0, Math.min(255, g)));
-      data[i * 4 + 2] = Math.round(Math.max(0, Math.min(255, b)));
-    } else if (tintaLebar[i] <= 0.1) {
-      /* Latar kertas dikunci putih rata bersih, tanpa gradasi dan tanpa
-         sisa tekstur, seperti hasil scan yang bagus. */
-      data[i * 4] = data[i * 4 + 1] = data[i * 4 + 2] = 255;
-    } else {
-      const target = 255 * (1 - tintaLebar[i] * 0.97);
-      const faktor = Math.min(1.6, target / Math.max(1, abu[i]));
-      let r = data[i * 4] * faktor, g = data[i * 4 + 1] * faktor, b = data[i * 4 + 2] * faktor;
-      /* Sedikit penguatan kejenuhan supaya tinta berwarna tetap hidup. */
-      const rata = (r + g + b) / 3;
-      r = rata + (r - rata) * 1.12;
-      g = rata + (g - rata) * 1.12;
-      b = rata + (b - rata) * 1.12;
-      data[i * 4] = Math.round(Math.max(0, Math.min(255, r)));
-      data[i * 4 + 1] = Math.round(Math.max(0, Math.min(255, g)));
-      data[i * 4 + 2] = Math.round(Math.max(0, Math.min(255, b)));
+      data[i * 4] = Math.round(Math.max(0, Math.min(255, rataWarna + (r - rataWarna) * faktor)));
+      data[i * 4 + 1] = Math.round(Math.max(0, Math.min(255, rataWarna + (g - rataWarna) * faktor)));
+      data[i * 4 + 2] = Math.round(Math.max(0, Math.min(255, rataWarna + (b - rataWarna) * faktor)));
+      data[i * 4 + 3] = 255;
     }
-    data[i * 4 + 3] = 255;
   }
   ctx.putImageData(gambar, 0, 0);
   return kanvas;
@@ -1256,11 +1231,31 @@ const ALAT = [
   { id: "compress", ikon: "🗜️", judul: "Kompres PDF", ket: "Perkecil ukuran PDF dan lihat hasilnya jujur.", multi: false,
     terima: ".pdf,application/pdf", jalan: alatKompres,
     bantuan: "PDF ditulis ulang dengan kompresi. Ukuran sebelum dan sesudah ditampilkan apa adanya di dekat pratinjau hasil, dan unduhan yang diberikan selalu yang terkecil." },
-  { id: "watermark", ikon: "💧", judul: "Watermark Teks", ket: "Cap teks diagonal transparan di semua halaman.", multi: false,
+  { id: "watermark", ikon: "💧", judul: "Watermark", ket: "Cap teks atau gambar transparan di semua halaman.", multi: false,
     terima: ".pdf,application/pdf", jalan: alatWatermark,
-    bantuan: "Teks bebas seperti DRAFT, RAHASIA, atau nama Anda, dicap diagonal di tengah setiap halaman. Hasilnya ditampilkan sebagai pratinjau dulu sebelum diunduh.",
-    ekstra: `<label class="baris" for="f-teks">Teks watermark</label>
-      <input type="text" id="f-teks" name="teks" placeholder="Contoh: DRAFT" maxlength="60">` },
+    bantuan: "Pilih tanda air berupa teks diagonal seperti DRAFT, atau gambar seperti logo Anda. Atur transparansi, ukuran, dan penempatannya. Hasilnya ditampilkan sebagai pratinjau dulu, periksa sebelum mengunduh.",
+    ekstra: `<label class="baris">Jenis tanda air</label>
+      <div class="pilihan">
+        <label><input type="radio" name="jenis" value="teks" checked> Teks<small>Dicap diagonal di tengah halaman.</small></label>
+        <label><input type="radio" name="jenis" value="gambar"> Gambar<small>Logo PNG atau JPG, latar transparan didukung.</small></label>
+      </div>
+      <div id="wm-teks">
+        <label class="baris" for="f-teks">Teks watermark</label>
+        <input type="text" id="f-teks" name="teks" placeholder="Contoh: DRAFT" maxlength="60">
+      </div>
+      <div id="wm-gambar" hidden>
+        <label class="baris" for="f-gambar-wm">Gambar watermark (PNG atau JPG)</label>
+        <input type="file" id="f-gambar-wm" name="gambarWatermark" accept=".png,.jpg,.jpeg,image/png,image/jpeg">
+        <label class="baris" for="f-ukuran-gambar">Ukuran gambar: <span id="nilai-ukuran">50</span> persen lebar halaman</label>
+        <input type="range" id="f-ukuran-gambar" name="ukuranGambar" min="10" max="90" value="50">
+        <label class="baris">Penempatan</label>
+        <div class="pilihan">
+          <label><input type="radio" name="penempatan" value="tengah" checked> Tengah halaman<small>Satu gambar besar di tengah.</small></label>
+          <label><input type="radio" name="penempatan" value="berulang"> Berulang<small>Gambar diulang memenuhi halaman.</small></label>
+        </div>
+      </div>
+      <label class="baris" for="f-transparansi">Kekuatan tanda air: <span id="nilai-transparansi">25</span> persen</label>
+      <input type="range" id="f-transparansi" name="transparansi" min="5" max="80" value="25">` },
 ];
 
 const grid = document.getElementById("grid");
@@ -1323,9 +1318,26 @@ function bukaAlat(a) {
   ["dragleave", "drop"].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.remove("seret"); }));
   drop.addEventListener("drop", (e) => tambahBerkas([...e.dataTransfer.files]));
   panel.querySelectorAll("input[name], select[name]").forEach((el) => {
-    if (el.type === "file") return;
+    if (el.id === "input-berkas") return;
     el.addEventListener("change", bersihkanHasil);
     el.addEventListener("input", bersihkanHasil);
+  });
+  /* Tampilkan kolom sesuai jenis tanda air dan perbarui angka geser. */
+  const radioJenis = panel.querySelectorAll("input[name=jenis]");
+  if (radioJenis.length) {
+    const sesuaikanJenis = () => {
+      const gambarDipilih = panel.querySelector("input[name=jenis]:checked").value === "gambar";
+      document.getElementById("wm-teks").hidden = gambarDipilih;
+      document.getElementById("wm-gambar").hidden = !gambarDipilih;
+    };
+    radioJenis.forEach((el) => el.addEventListener("change", sesuaikanJenis));
+    sesuaikanJenis();
+  }
+  [["f-ukuran-gambar", "nilai-ukuran"], ["f-transparansi", "nilai-transparansi"]].forEach(([idGeser, idNilai]) => {
+    const geser = document.getElementById(idGeser);
+    if (geser) geser.addEventListener("input", () => {
+      document.getElementById(idNilai).textContent = geser.value;
+    });
   });
   document.getElementById("tombol-proses").onclick = proses;
 }
@@ -1370,7 +1382,7 @@ async function proses() {
   const opsi = {};
   panel.querySelectorAll("input[name], select[name]").forEach((el) => {
     if (el.type === "radio" && !el.checked) return;
-    if (el.type === "file") return;
+    if (el.type === "file") { if (el.files && el.files[0]) opsi[el.name] = el.files[0]; return; }
     opsi[el.name] = el.value;
   });
   tombol.disabled = true; tombol.textContent = "Memproses...";
