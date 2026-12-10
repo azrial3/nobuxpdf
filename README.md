@@ -120,3 +120,7 @@ Dimuat dari CDN jsDelivr dengan versi terkunci:
 
 Tanda monogram N NobuXPDF pada `assets/logo-nobuxpdf.svg` adalah buatan
 sendiri untuk proyek ini.
+
+## Lisensi
+
+MIT. Lihat berkas LICENSE.
