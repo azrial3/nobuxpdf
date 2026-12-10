@@ -290,58 +290,244 @@ function ambangOtsu(histogram, total) {
   return ambang;
 }
 
-/* Cari empat sudut dokumen terang di atas latar lebih gelap.
-   Mengembalikan null bila tidak yakin, supaya pemanggil jujur ke pengguna. */
-function deteksiSudutDokumen(kanvas) {
+/* ---------- Deteksi sudut dokumen ----------
+   Cara lama mengambil piksel terang paling ekstrem, sehingga mudah tertipu
+   latar terang, tepi gambar, dan bayangan. Cara baru mengikuti pemindai
+   dokumen pada umumnya: ambang Otsu, penutupan morfologi untuk menjembatani
+   tinta dan garis buku, komponen terang terbesar sebagai kertas, selubung
+   cembungnya, lalu empat sudut terbaik yang memaksimalkan luas segi empat.
+   Hasilnya divalidasi; bila tidak yakin, kembalikan null agar pemanggil
+   memakai gambar utuh tanpa warp, bukan warp rusak bertepi hitam. */
+
+function abuDariKanvas(kanvas) {
   const w = kanvas.width, h = kanvas.height;
   const data = kanvas.getContext("2d").getImageData(0, 0, w, h).data;
-  const abu = new Uint8Array(w * h);
-  const histogram = new Array(256).fill(0);
+  const abu = new Float32Array(w * h);
   for (let i = 0; i < w * h; i++) {
-    const g = Math.round(0.299 * data[i * 4] + 0.587 * data[i * 4 + 1] + 0.114 * data[i * 4 + 2]);
-    abu[i] = g; histogram[g]++;
+    abu[i] = 0.299 * data[i * 4] + 0.587 * data[i * 4 + 1] + 0.114 * data[i * 4 + 2];
   }
-  const ambang = ambangOtsu(histogram, w * h);
-  let terang = 0;
-  for (let i = 0; i < w * h; i++) if (abu[i] > ambang) terang++;
-  const rasio = terang / (w * h);
-  if (rasio < 0.15 || rasio > 0.97) return null;
-  /* Sudut ekstrem dari piksel terang, dengan langkah sampling demi kecepatan. */
-  let tl = null, tr = null, br = null, bl = null;
-  let minJumlah = Infinity, maksJumlah = -Infinity, minSelisih = Infinity, maksSelisih = -Infinity;
-  const langkah = Math.max(1, Math.floor(Math.min(w, h) / 400));
-  for (let y = 0; y < h; y += langkah) {
-    for (let x = 0; x < w; x += langkah) {
-      if (abu[y * w + x] <= ambang) continue;
-      const jumlah = x + y, selisih = x - y;
-      if (jumlah < minJumlah) { minJumlah = jumlah; tl = [x, y]; }
-      if (jumlah > maksJumlah) { maksJumlah = jumlah; br = [x, y]; }
-      if (selisih > maksSelisih) { maksSelisih = selisih; tr = [x, y]; }
-      if (selisih < minSelisih) { minSelisih = selisih; bl = [x, y]; }
-    }
-  }
-  if (!tl || !tr || !br || !bl) return null;
-  const lebarAtas = Math.hypot(tr[0] - tl[0], tr[1] - tl[1]);
-  const lebarBawah = Math.hypot(br[0] - bl[0], br[1] - bl[1]);
-  const tinggiKiri = Math.hypot(bl[0] - tl[0], bl[1] - tl[1]);
-  const tinggiKanan = Math.hypot(br[0] - tr[0], br[1] - tr[1]);
-  if (Math.min(lebarAtas, lebarBawah, tinggiKiri, tinggiKanan) < Math.min(w, h) * 0.25) return null;
-  return { sudut: [tl, tr, br, bl], lebar: Math.round((lebarAtas + lebarBawah) / 2),
-           tinggi: Math.round((tinggiKiri + tinggiKanan) / 2) };
+  return abu;
 }
 
-/* Warp perspektif dengan pemetaan invers dan sampling bilinear. */
+/* Blur kotak terpisah dengan jumlah awalan, tepi direplikasi. */
+function blurKotak(abu, w, h, r) {
+  const tmp = new Float32Array(w * h);
+  const keluar = new Float32Array(w * h);
+  const k = 2 * r + 1;
+  for (let y = 0; y < h; y++) {
+    let jumlah = 0;
+    for (let x = -r; x <= r; x++) jumlah += abu[y * w + Math.min(w - 1, Math.max(0, x))];
+    for (let x = 0; x < w; x++) {
+      tmp[y * w + x] = jumlah / k;
+      jumlah -= abu[y * w + Math.min(w - 1, Math.max(0, x - r))];
+      jumlah += abu[y * w + Math.min(w - 1, Math.max(0, x + r + 1))];
+    }
+  }
+  for (let x = 0; x < w; x++) {
+    let jumlah = 0;
+    for (let y = -r; y <= r; y++) jumlah += tmp[Math.min(h - 1, Math.max(0, y)) * w + x];
+    for (let y = 0; y < h; y++) {
+      keluar[y * w + x] = jumlah / k;
+      jumlah -= tmp[Math.min(h - 1, Math.max(0, y - r)) * w + x];
+      jumlah += tmp[Math.min(h - 1, Math.max(0, y + r + 1)) * w + x];
+    }
+  }
+  return keluar;
+}
+
+/* Dilasi/erode biner terpisah. Di luar gambar dianggap kosong, sehingga
+   komponen yang menyentuh tepi gambar tetap punya batas yang benar. */
+function morfologi(masker, w, h, r, dilasi) {
+  const tmp = new Uint8Array(w * h);
+  const keluar = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) {
+    let jumlah = 0;
+    for (let x = 0; x <= r && x < w; x++) jumlah += masker[y * w + x];
+    for (let x = 0; x < w; x++) {
+      const dalam = Math.min(w - 1, x + r) - Math.max(0, x - r) + 1;
+      tmp[y * w + x] = dilasi ? (jumlah > 0 ? 1 : 0) : (jumlah === dalam && x - r >= 0 && x + r < w ? 1 : 0);
+      if (x - r >= 0) jumlah -= masker[y * w + x - r];
+      if (x + r + 1 < w) jumlah += masker[y * w + x + r + 1];
+    }
+  }
+  for (let x = 0; x < w; x++) {
+    let jumlah = 0;
+    for (let y = 0; y <= r && y < h; y++) jumlah += tmp[y * w + x];
+    for (let y = 0; y < h; y++) {
+      const dalam = Math.min(h - 1, y + r) - Math.max(0, y - r) + 1;
+      keluar[y * w + x] = dilasi ? (jumlah > 0 ? 1 : 0) : (jumlah === dalam && y - r >= 0 && y + r < h ? 1 : 0);
+      if (y - r >= 0) jumlah -= tmp[(y - r) * w + x];
+      if (y + r + 1 < h) jumlah += tmp[(y + r + 1) * w + x];
+    }
+  }
+  return keluar;
+}
+
+/* Komponen terhubung terbesar, union-find dua lintasan. */
+function komponenTerbesar(masker, w, h) {
+  const label = new Int32Array(w * h).fill(-1);
+  const induk = [];
+  function cari(a) {
+    while (induk[a] !== a) { induk[a] = induk[induk[a]]; a = induk[a]; }
+    return a;
+  }
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = y * w + x;
+      if (!masker[i]) continue;
+      const kiri = x > 0 ? label[i - 1] : -1;
+      const atas = y > 0 ? label[i - w] : -1;
+      if (kiri < 0 && atas < 0) {
+        label[i] = induk.length;
+        induk.push(induk.length);
+      } else if (kiri >= 0 && atas >= 0 && cari(kiri) !== cari(atas)) {
+        label[i] = cari(kiri);
+        induk[cari(atas)] = cari(kiri);
+      } else {
+        label[i] = cari(kiri >= 0 ? kiri : atas);
+      }
+    }
+  }
+  const ukuran = new Map();
+  for (let i = 0; i < w * h; i++) {
+    if (label[i] < 0) continue;
+    const akar = cari(label[i]);
+    label[i] = akar;
+    ukuran.set(akar, (ukuran.get(akar) || 0) + 1);
+  }
+  let terbaik = -1, terbesar = 0;
+  for (const [akar, n] of ukuran) if (n > terbesar) { terbesar = n; terbaik = akar; }
+  if (terbaik < 0) return null;
+  const komponen = new Uint8Array(w * h);
+  for (let i = 0; i < w * h; i++) if (label[i] === terbaik) komponen[i] = 1;
+  return { komponen, luas: terbesar };
+}
+
+function selubungCembung(titik) {
+  const urut = titik.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const silang = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  const bawah = [], atas = [];
+  for (const p of urut) {
+    while (bawah.length >= 2 && silang(bawah[bawah.length - 2], bawah[bawah.length - 1], p) <= 0) bawah.pop();
+    bawah.push(p);
+  }
+  for (let i = urut.length - 1; i >= 0; i--) {
+    const p = urut[i];
+    while (atas.length >= 2 && silang(atas[atas.length - 2], atas[atas.length - 1], p) <= 0) atas.pop();
+    atas.push(p);
+  }
+  return bawah.slice(0, -1).concat(atas.slice(0, -1));
+}
+
+function luasPoligon(p) {
+  let s = 0;
+  for (let i = 0; i < p.length; i++) {
+    const a = p[i], b = p[(i + 1) % p.length];
+    s += a[0] * b[1] - b[0] * a[1];
+  }
+  return s / 2;
+}
+
+/* Urutkan empat sudut menjadi kiri atas, kanan atas, kanan bawah, kiri bawah. */
+function urutkanSudut(quad) {
+  let mulai = 0;
+  for (let i = 1; i < 4; i++) if (quad[i][0] + quad[i][1] < quad[mulai][0] + quad[mulai][1]) mulai = i;
+  const hasil = quad.slice(mulai).concat(quad.slice(0, mulai));
+  if (luasPoligon(hasil) < 0) return [hasil[0], hasil[3], hasil[2], hasil[1]];
+  return hasil;
+}
+
+function deteksiSudutDokumen(kanvas) {
+  /* Deteksi pada salinan kecil demi kecepatan, sudut diskalakan kembali. */
+  const skalaDeteksi = Math.min(1, 900 / Math.max(kanvas.width, kanvas.height));
+  const kecil = document.createElement("canvas");
+  kecil.width = Math.max(1, Math.round(kanvas.width * skalaDeteksi));
+  kecil.height = Math.max(1, Math.round(kanvas.height * skalaDeteksi));
+  kecil.getContext("2d").drawImage(kanvas, 0, 0, kecil.width, kecil.height);
+  const w = kecil.width, h = kecil.height, total = w * h;
+  const abu = blurKotak(abuDariKanvas(kecil), w, h, 2);
+  const histogram = new Array(256).fill(0);
+  for (let i = 0; i < total; i++) histogram[Math.max(0, Math.min(255, Math.round(abu[i])))]++;
+  const ambang = ambangOtsu(histogram, total);
+  let masker = new Uint8Array(total);
+  let terang = 0;
+  for (let i = 0; i < total; i++) { masker[i] = abu[i] > ambang ? 1 : 0; terang += masker[i]; }
+  const rasioTerang = terang / total;
+  if (rasioTerang < 0.12 || rasioTerang > 0.985) return null;
+  /* Penutupan: jembatani tinta, garis buku, dan bayangan tipis di kertas. */
+  const r = Math.max(3, Math.round(Math.min(w, h) * 0.008));
+  masker = morfologi(morfologi(masker, w, h, r, true), w, h, r, false);
+  const hasil = komponenTerbesar(masker, w, h);
+  if (!hasil) return null;
+  const rasioKomponen = hasil.luas / total;
+  if (rasioKomponen < 0.15 || rasioKomponen > 0.985) return null;
+  /* Titik batas komponen: piksel komponen yang tererosi hilang. */
+  const dalam = morfologi(hasil.komponen, w, h, 1, false);
+  const batas = [];
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = y * w + x;
+      if (hasil.komponen[i] && !dalam[i]) batas.push([x, y]);
+    }
+  }
+  if (batas.length < 40) return null;
+  let hull = selubungCembung(batas);
+  if (hull.length < 4) return null;
+  if (hull.length > 48) {
+    const contoh = [];
+    for (let i = 0; i < 48; i++) contoh.push(hull[Math.round(i * (hull.length - 1) / 47)]);
+    hull = contoh.filter((p, i) => i === 0 || p !== contoh[i - 1]);
+  }
+  /* Empat sudut hull dengan luas segi empat terbesar. */
+  let quadTerbaik = null, luasTerbaik = 0;
+  const n = hull.length;
+  for (let a = 0; a < n - 3; a++) for (let b = a + 1; b < n - 2; b++)
+    for (let c = b + 1; c < n - 1; c++) for (let d = c + 1; d < n; d++) {
+      const quad = [hull[a], hull[b], hull[c], hull[d]];
+      const luas = Math.abs(luasPoligon(quad));
+      if (luas > luasTerbaik) { luasTerbaik = luas; quadTerbaik = quad; }
+    }
+  if (!quadTerbaik) return null;
+  const rasioQuad = luasTerbaik / total;
+  const pengisian = hasil.luas / luasTerbaik;
+  if (rasioQuad < 0.18 || pengisian < 0.78 || pengisian > 1.08) return null;
+  const sudutKecil = urutkanSudut(quadTerbaik);
+  const sisi = sudutKecil.map((p, i) => {
+    const q = sudutKecil[(i + 1) % 4];
+    return Math.hypot(q[0] - p[0], q[1] - p[1]);
+  });
+  if (Math.min.apply(null, sisi) < Math.min(w, h) * 0.22) return null;
+  for (let i = 0; i < 4; i++) {
+    const p = sudutKecil[i], sebelum = sudutKecil[(i + 3) % 4], sesudah = sudutKecil[(i + 1) % 4];
+    const v1 = [sebelum[0] - p[0], sebelum[1] - p[1]];
+    const v2 = [sesudah[0] - p[0], sesudah[1] - p[1]];
+    const cos = (v1[0] * v2[0] + v1[1] * v2[1]) /
+      (Math.hypot(v1[0], v1[1]) * Math.hypot(v2[0], v2[1]) || 1);
+    const sudut = Math.acos(Math.max(-1, Math.min(1, cos))) * 180 / Math.PI;
+    if (sudut < 50 || sudut > 135) return null;
+  }
+  /* Skalakan ke kanvas sumber dan tarik sedikit ke dalam supaya tepi hitam
+     bayangan kertas tidak ikut terbawa. */
+  const pusat = [0, 0];
+  for (const p of sudutKecil) { pusat[0] += p[0] / 4; pusat[1] += p[1] / 4; }
+  const sudut = sudutKecil.map((p) => [
+    (p[0] + (pusat[0] - p[0]) * 0.004) / skalaDeteksi,
+    (p[1] + (pusat[1] - p[1]) * 0.004) / skalaDeteksi,
+  ]);
+  return { sudut };
+}
+
+/* Warp perspektif ke rasio A4 tegak, kertas memenuhi seluruh keluaran. */
 function luruskanPerspektif(kanvas, deteksi) {
   const [tl, tr, br, bl] = deteksi.sudut;
-  const lebarKeluar = Math.min(1600, Math.max(200, deteksi.lebar));
-  const tinggiKeluar = Math.min(2200, Math.max(200, Math.round(deteksi.tinggi * lebarKeluar / deteksi.lebar)));
+  const lebarKeluar = 1800;
+  const tinggiKeluar = Math.round(lebarKeluar * A4.tinggi / A4.lebar);
   const w = kanvas.width, h = kanvas.height;
   const sumber = kanvas.getContext("2d").getImageData(0, 0, w, h).data;
   const keluar = document.createElement("canvas");
   keluar.width = lebarKeluar; keluar.height = tinggiKeluar;
   const ctxKeluar = keluar.getContext("2d");
   const hasil = ctxKeluar.createImageData(lebarKeluar, tinggiKeluar);
-  /* Selesaikan homografi dari persegi satuan ke empat sudut sumber. */
   const H = hitungHomografi(tl, tr, br, bl);
   if (!H) return null;
   for (let y = 0; y < tinggiKeluar; y++) {
@@ -387,35 +573,66 @@ function hitungHomografi(tl, tr, br, bl) {
   ];
 }
 
-/* Peningkatan ala scan: regangkan kontras, putihkan latar, opsional hitam putih. */
+/* Potong tengah ke rasio A4 untuk jalur aman tanpa warp: halaman tetap
+   penuh dari tepi ke tepi tanpa mengubah proporsi gambar. */
+function potongKeA4(kanvas) {
+  const rasio = A4.lebar / A4.tinggi;
+  let w = kanvas.width, h = kanvas.height;
+  if (w / h > rasio) w = Math.round(h * rasio); else h = Math.round(w / rasio);
+  const keluar = document.createElement("canvas");
+  keluar.width = 1800;
+  keluar.height = Math.round(1800 * A4.tinggi / A4.lebar);
+  keluar.getContext("2d").drawImage(kanvas,
+    Math.round((kanvas.width - w) / 2), Math.round((kanvas.height - h) / 2), w, h,
+    0, 0, keluar.width, keluar.height);
+  return keluar;
+}
+
+/* Peningkatan ala scan flatbed: latar kertas diputihkan dengan normalisasi
+   terhadap latar lokal, tulisan dipertahankan tajam. Hitam putih memakai
+   ambang adaptif lokal supaya tulisan tangan pudar tidak hilang. */
 function bersihkanScan(kanvas, hitamPutih) {
   const w = kanvas.width, h = kanvas.height;
   const ctx = kanvas.getContext("2d");
   const gambar = ctx.getImageData(0, 0, w, h);
   const data = gambar.data;
-  const histogram = new Array(256).fill(0);
-  const abu = new Uint8Array(w * h);
+  const abu = new Float32Array(w * h);
   for (let i = 0; i < w * h; i++) {
-    const g = Math.round(0.299 * data[i * 4] + 0.587 * data[i * 4 + 1] + 0.114 * data[i * 4 + 2]);
-    abu[i] = g; histogram[g]++;
+    abu[i] = 0.299 * data[i * 4] + 0.587 * data[i * 4 + 1] + 0.114 * data[i * 4 + 2];
   }
-  let kumulatif = 0, bawah = 0, atas = 255;
-  for (let i = 0; i < 256; i++) { kumulatif += histogram[i]; if (kumulatif >= w * h * 0.01) { bawah = i; break; } }
-  kumulatif = 0;
-  for (let i = 255; i >= 0; i--) { kumulatif += histogram[i]; if (kumulatif >= w * h * 0.05) { atas = i; break; } }
-  if (atas - bawah < 40) { bawah = Math.max(0, atas - 120); }
-  const ambang = ambangOtsu(histogram, w * h);
+  /* Penajaman unsharp mask: goresan pensil atau tinta yang tipis menjadi
+     tegas sebelum kontras ditingkatkan, tanpa menebalkan garis buku. */
+  const buram = blurKotak(abu, w, h, 2);
   for (let i = 0; i < w * h; i++) {
-    if (hitamPutih) {
-      const nilai = abu[i] > ambang ? 255 : 0;
-      data[i * 4] = data[i * 4 + 1] = data[i * 4 + 2] = nilai;
-    } else {
-      for (let c = 0; c < 3; c++) {
-        const regang = (data[i * 4 + c] - bawah) * 255 / (atas - bawah);
-        data[i * 4 + c] = Math.max(0, Math.min(255, Math.round(regang)));
-      }
+    const delta = (abu[i] - buram[i]) * 1.1;
+    for (let c = 0; c < 3; c++) {
+      data[i * 4 + c] = Math.max(0, Math.min(255, Math.round(data[i * 4 + c] + delta)));
     }
-    data[i * 4 + 3] = 255;
+    abu[i] = Math.max(0, Math.min(255, abu[i] + delta));
+  }
+  if (hitamPutih) {
+    /* Rata-rata lokal lewat blur kotak besar sebagai ambang adaptif. */
+    const lokal = blurKotak(abu, w, h, Math.max(12, Math.round(Math.min(w, h) * 0.02)));
+    for (let i = 0; i < w * h; i++) {
+      const nilai = abu[i] > lokal[i] - 16 ? 255 : 0;
+      data[i * 4] = data[i * 4 + 1] = data[i * 4 + 2] = nilai;
+      data[i * 4 + 3] = 255;
+    }
+  } else {
+    /* Latar lokal dari blur besar: piksel dibagi latarnya, kertas yang
+       kekuningan atau berbayang menjadi putih, tinta tetap gelap. */
+    const latar = blurKotak(abu, w, h, Math.max(20, Math.round(Math.min(w, h) * 0.035)));
+    for (let i = 0; i < w * h; i++) {
+      const acuan = Math.max(60, latar[i]);
+      for (let c = 0; c < 3; c++) {
+        let nilai = data[i * 4 + c] / acuan * 255;
+        /* Dekati putih bersih tanpa memudarkan tinta. */
+        if (nilai > 242) nilai = 255;
+        else nilai = Math.pow(Math.max(0, Math.min(255, nilai)) / 255, 1.55) * 255;
+        data[i * 4 + c] = Math.round(Math.max(0, Math.min(255, nilai)));
+      }
+      data[i * 4 + 3] = 255;
+    }
   }
   ctx.putImageData(gambar, 0, 0);
   return kanvas;
@@ -431,41 +648,39 @@ async function alatGambar(berkas, opsi) {
   let diluruskan = 0, tidakTerdeteksi = 0;
   for (const f of berkas) {
     const img = await muatGambar(f);
-    const halaman = doc.addPage([A4.lebar, A4.tinggi]);
-    let tertanam, lebarGambar, tinggiGambar;
     if (opsi.mode === "scan") {
-      let kanvas = gambarKeKanvas(img, 1800);
+      let kanvas = gambarKeKanvas(img, 3000);
       const deteksi = deteksiSudutDokumen(kanvas);
-      if (deteksi) {
-        const lurus = luruskanPerspektif(kanvas, deteksi);
-        if (lurus) { kanvas = lurus; diluruskan++; } else tidakTerdeteksi++;
-      } else {
-        tidakTerdeteksi++;
-      }
+      const lurus = deteksi ? luruskanPerspektif(kanvas, deteksi) : null;
+      if (lurus) { kanvas = lurus; diluruskan++; }
+      else { kanvas = potongKeA4(kanvas); tidakTerdeteksi++; }
       kanvas = bersihkanScan(kanvas, opsi.warna === "hitamputih");
-      tertanam = await doc.embedJpg(await kanvasKeJpegByte(kanvas, 0.9));
-      lebarGambar = kanvas.width; tinggiGambar = kanvas.height;
-    } else if (/\.png$/i.test(f.name) || f.type === "image/png") {
-      tertanam = await doc.embedPng(await f.arrayBuffer());
-      lebarGambar = img.naturalWidth; tinggiGambar = img.naturalHeight;
+      const tertanam = await doc.embedJpg(await kanvasKeJpegByte(kanvas, 0.95));
+      const halaman = doc.addPage([A4.lebar, A4.tinggi]);
+      /* Tanpa margin: hasil scan memenuhi halaman dari tepi ke tepi. */
+      halaman.drawImage(tertanam, { x: 0, y: 0, width: A4.lebar, height: A4.tinggi });
     } else {
-      /* JPG disematkan apa adanya tanpa kompresi ulang. */
-      tertanam = await doc.embedJpg(await f.arrayBuffer());
-      lebarGambar = img.naturalWidth; tinggiGambar = img.naturalHeight;
+      const tertanam = (/\.png$/i.test(f.name) || f.type === "image/png")
+        ? await doc.embedPng(await f.arrayBuffer())
+        : await doc.embedJpg(await f.arrayBuffer());
+      /* Tanpa margin: ukuran halaman mengikuti rasio gambar, gambar
+         memenuhi halaman persis tanpa bingkai kosong dan tanpa distorsi. */
+      let lebarHalaman = A4.lebar;
+      let tinggiHalaman = lebarHalaman * img.naturalHeight / img.naturalWidth;
+      if (tinggiHalaman > A4.tinggi * 1.6) {
+        tinggiHalaman = A4.tinggi * 1.6;
+        lebarHalaman = tinggiHalaman * img.naturalWidth / img.naturalHeight;
+      }
+      const halaman = doc.addPage([lebarHalaman, tinggiHalaman]);
+      halaman.drawImage(tertanam, { x: 0, y: 0, width: lebarHalaman, height: tinggiHalaman });
     }
-    const margin = opsi.mode === "scan" ? 36 : 0;
-    const ruangLebar = A4.lebar - margin * 2, ruangTinggi = A4.tinggi - margin * 2;
-    const skala = Math.min(ruangLebar / lebarGambar, ruangTinggi / tinggiGambar);
-    const lebar = lebarGambar * skala, tinggi = tinggiGambar * skala;
-    halaman.drawImage(tertanam, {
-      x: (A4.lebar - lebar) / 2, y: (A4.tinggi - tinggi) / 2, width: lebar, height: tinggi,
-    });
   }
-  let message = berkas.length + " gambar menjadi PDF " + berkas.length + " halaman A4.";
+  let message = berkas.length + " gambar menjadi PDF " + berkas.length +
+    (opsi.mode === "scan" ? " halaman A4 penuh tanpa margin." : " halaman mengikuti rasio gambar, tanpa margin.");
   if (opsi.mode === "scan") {
-    if (diluruskan) message += " " + diluruskan + " dokumen terdeteksi tepinya dan diluruskan.";
+    if (diluruskan) message += " " + diluruskan + " dokumen terdeteksi tepinya dan diluruskan seperti hasil scan.";
     if (tidakTerdeteksi) {
-      message += " " + tidakTerdeteksi + " gambar tepinya tidak terdeteksi dengan yakin, jadi tidak diluruskan; hanya kontrasnya yang ditingkatkan.";
+      message += " " + tidakTerdeteksi + " gambar tepinya tidak terdeteksi dengan yakin, jadi tidak diluruskan; gambar utuh dipenuhi ke halaman dan kontrasnya ditingkatkan.";
     }
   }
   return { blob: blobPdf(await doc.save()), filename: "gambar-nobuxpdf.pdf", message };
@@ -559,11 +774,11 @@ const ALAT = [
       <input type="text" id="f-rentang" name="rentang" placeholder="Contoh: 2,4-6">` },
   { id: "images", ikon: "🖼️", judul: "Gambar ke PDF", ket: "JPG atau PNG menjadi PDF, langsung atau seperti hasil scan.", multi: true,
     terima: ".jpg,.jpeg,.png,image/jpeg,image/png", jalan: alatGambar,
-    bantuan: "Mode Langsung mempertahankan kualitas asli gambar. Mode Seperti hasil scan berusaha mendeteksi tepi dokumen dan meluruskannya, lalu menaikkan kontras ala pindaian. Bila tepi tidak terdeteksi dengan yakin, gambar tidak diluruskan dan Anda diberi tahu apa adanya.",
+    bantuan: "Mode Langsung mempertahankan kualitas asli gambar dan halaman mengikuti rasio gambar, tanpa margin. Mode Seperti hasil scan mendeteksi tepi dokumen, meluruskannya, dan memenuhinya ke halaman A4 dari tepi ke tepi seperti scan komputer. Bila tepi tidak terdeteksi dengan yakin, gambar tidak diluruskan dan Anda diberi tahu apa adanya.",
     ekstra: `<label class="baris">Mode</label>
       <div class="pilihan">
-        <label><input type="radio" name="mode" value="langsung" checked> Langsung<small>Gambar dimasukkan apa adanya, proporsional di halaman A4, kualitas asli dipertahankan.</small></label>
-        <label><input type="radio" name="mode" value="scan"> Seperti hasil scan<small>Dokumen diluruskan bila tepinya terdeteksi dan dibersihkan menyerupai hasil pindai, tersusun di A4 dengan margin.</small></label>
+        <label><input type="radio" name="mode" value="langsung" checked> Langsung<small>Gambar dimasukkan apa adanya tanpa margin, halaman mengikuti rasio gambar, kualitas asli dipertahankan.</small></label>
+        <label><input type="radio" name="mode" value="scan"> Seperti hasil scan<small>Dokumen diluruskan dan memenuhi halaman A4 dari tepi ke tepi, seperti scan komputer.</small></label>
       </div>
       <label class="baris">Tampilan hasil scan</label>
       <div class="pilihan">

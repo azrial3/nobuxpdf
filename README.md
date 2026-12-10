@@ -12,11 +12,14 @@ tanpa backend dan tanpa langkah build.
 1. **Gabung PDF**, urutan berkas bisa diatur naik turun.
 2. **Pisah PDF**, rentang halaman seperti 1-3,5 atau semua halaman menjadi zip.
 3. **Putar PDF** 90, 180, atau 270 derajat, semua atau halaman terpilih.
-4. **Gambar ke PDF** dua mode: Langsung mempertahankan kualitas asli, dan
-   Seperti hasil scan yang berusaha mendeteksi tepi dokumen, meluruskan
-   perspektif, menaikkan kontras, pilihan warna atau hitam putih, tersusun di
-   A4 dengan margin. Bila tepi dokumen tidak terdeteksi dengan yakin, gambar
-   tidak diluruskan dan pengguna diberi tahu apa adanya.
+4. **Gambar ke PDF** dua mode, keduanya tanpa margin: Langsung mempertahankan
+   kualitas asli dan halaman mengikuti rasio gambar. Seperti hasil scan
+   mendeteksi tepi dokumen dari komponen terang terbesarnya, meluruskan
+   perspektif, memutihkan latar kertas, menajamkan dan menggelapkan tulisan
+   supaya terbaca seperti scan komputer, pilihan warna atau hitam putih,
+   memenuhi halaman A4 dari tepi ke tepi. Bila tepi dokumen tidak terdeteksi
+   dengan yakin, gambar utuh dipenuhi ke halaman tanpa diluruskan dan
+   pengguna diberi tahu apa adanya.
 5. **PDF ke PNG**, semua atau rentang halaman, 100 sampai 300 DPI, hasil zip
    PNG per halaman berurutan.
 6. **Word ke PDF** dari dokumen .docx, dikonversi di browser.
@@ -46,7 +49,9 @@ Versi ini tidak setara dengan versi backend lokal NobuXPDF. Perbedaan jujurnya:
   LibreOffice dan hasilnya jauh lebih setia.
 - **Mode scan** mendeteksi dokumen yang lebih terang dari latarnya. Dokumen di
   atas latar terang atau foto yang sangat miring bisa gagal terdeteksi; dalam
-  hal itu hanya kontras yang ditingkatkan dan pengguna diberi tahu.
+  hal itu gambar utuh dipenuhi ke halaman, kontras dan ketajaman tulisan tetap
+  ditingkatkan, dan pengguna diberi tahu. Kertas yang melengkung tidak bisa
+  diratakan sempurna oleh warp perspektif.
 - **Kompres** hanya menulis ulang struktur PDF, tidak mengecilkan gambar
   tertanam, jadi sebagian berkas tidak menjadi lebih kecil.
 - **PDF berkatasandi** ditolak pada versi ini.
